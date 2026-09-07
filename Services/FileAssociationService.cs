@@ -19,8 +19,8 @@ namespace DenoVideoPlayer.Services;
 ///                              ApplicationName / Description / FileAssociations
 ///      + RegisteredApplications "Deno Video Player" = "Software\DenoVideoPlayer\Capabilities"
 ///
-/// 위 셋이 다 있어야 Windows 설정 → 기본 앱 화면에 "Deno Video Player" 항목이 보이고,
-/// 사용자가 선택했을 때 UserChoice 해시 검증을 통과한다.
+/// 앱을 후보로 등록할 뿐 UserChoice는 변경하지 않는다.
+/// 실제 기본 앱 선택과 그 검증은 Windows가 소유한다.
 /// </summary>
 public static class FileAssociationService
 {
@@ -42,21 +42,32 @@ public static class FileAssociationService
     public static void RegisterApplication(string exePath, string friendlyName = AppName)
     {
         using var hkcu = Registry.CurrentUser;
+        RegisterApplicationCore(hkcu, exePath, friendlyName);
+        NotifyAssociationChanged();
+    }
+
+    // The supplied root is owned by the caller; tests use an isolated HKCU subtree.
+    internal static void RegisterApplicationCore(RegistryKey hkcu, string exePath, string friendlyName = AppName)
+    {
         RemoveLegacyRegistrations(hkcu);
 
         // 1) Application key — "Open With" 메뉴용 (기존 호환)
         using (var appKey = hkcu.CreateSubKey(AppKey, writable: true))
         {
             appKey!.SetValue("FriendlyAppName", friendlyName, RegistryValueKind.String);
+            SetOpenWithVisibility(appKey, visible: true);
         }
         using (var cmd = hkcu.CreateSubKey($@"{AppKey}\shell\open\command", writable: true))
         {
             cmd!.SetValue("", $"\"{exePath}\" \"%1\"", RegistryValueKind.String);
         }
 
-        // 구버전 UserChoice가 DenoPlayer.exe를 가리키는 경우에도 현재 실행 파일로 연결한다.
+        // Keep old defaults working without advertising the old executable as another app.
         using (var legacyApp = hkcu.CreateSubKey(LegacyAppKey, writable: true))
+        {
             legacyApp!.SetValue("FriendlyAppName", friendlyName, RegistryValueKind.String);
+            SetOpenWithVisibility(legacyApp, visible: false);
+        }
         using (var legacyCmd = hkcu.CreateSubKey($@"{LegacyAppKey}\shell\open\command", writable: true))
             legacyCmd!.SetValue("", $"\"{exePath}\" \"%1\"", RegistryValueKind.String);
 
@@ -92,14 +103,16 @@ public static class FileAssociationService
             "Deno Video Player Media File",
             "Deno Video Player Media",
             $"\"{exePath}\",0",
-            exePath);
+            exePath,
+            offerInOpenWith: false);
         RegisterProgId(
             hkcu,
             LegacyProgId,
             "Deno Video Player Media File",
             "Deno Video Player Media",
             $"\"{exePath}\",0",
-            exePath);
+            exePath,
+            offerInOpenWith: false);
 
         // 3) Capabilities — Windows 10/11 "기본 앱" UI 등록
         using (var caps = hkcu.CreateSubKey(CapabilitiesKey, writable: true))
@@ -118,7 +131,6 @@ public static class FileAssociationService
             regApps.SetValue(AppName, CapabilitiesKey, RegistryValueKind.String);
         }
 
-        NotifyAssociationChanged();
     }
 
     /// <summary>
@@ -128,6 +140,12 @@ public static class FileAssociationService
     public static void SyncExtensions(IEnumerable<string> selected, IEnumerable<string> allKnown)
     {
         using var hkcu = Registry.CurrentUser;
+        SyncExtensionsCore(hkcu, selected, allKnown);
+        NotifyAssociationChanged();
+    }
+
+    internal static void SyncExtensionsCore(RegistryKey hkcu, IEnumerable<string> selected, IEnumerable<string> allKnown)
+    {
         var selectedSet = new HashSet<string>(selected, StringComparer.OrdinalIgnoreCase);
         var all = allKnown.ToList();
 
@@ -146,8 +164,8 @@ public static class FileAssociationService
             foreach (var e in selectedSet) fa.SetValue(e, ProgIdForExtension(e), RegistryValueKind.String);
         }
 
-        // 각 확장자 OpenWithProgids — 선택된 건 형식별 ProgID + Applications 키를 추가,
-        // 비선택은 제거. CompatibilityProgId는 기존 UserChoice를 위해 등록만 유지한다.
+        // Advertise one canonical media ProgID per extension. The Applications key
+        // remains registered, but must not be advertised here as a second identity.
         foreach (var e in all)
         {
             using var owp = hkcu.CreateSubKey($@"Software\Classes\{e}\OpenWithProgids", writable: true);
@@ -159,19 +177,13 @@ public static class FileAssociationService
                 try { owp.DeleteValue(progId); } catch { }
             }
             try { owp.DeleteValue(CompatibilityProgId); } catch { }
+            owp.DeleteValue(OpenWithProgId, throwOnMissingValue: false);
 
             if (selectedSet.Contains(e))
             {
                 owp.SetValue(ProgIdForExtension(e), Array.Empty<byte>(), RegistryValueKind.None);
-                owp.SetValue(OpenWithProgId, Array.Empty<byte>(), RegistryValueKind.None);
-            }
-            else
-            {
-                try { owp.DeleteValue(OpenWithProgId); } catch { }
             }
         }
-
-        NotifyAssociationChanged();
     }
 
     public static string ProgIdForExtension(string extension)
@@ -206,12 +218,14 @@ public static class FileAssociationService
         string typeName,
         string friendlyTypeName,
         string iconReference,
-        string exePath)
+        string exePath,
+        bool offerInOpenWith = true)
     {
         using (var prog = hkcu.CreateSubKey($@"Software\Classes\{progId}", writable: true))
         {
             prog!.SetValue("", typeName, RegistryValueKind.String);
             prog.SetValue("FriendlyTypeName", friendlyTypeName, RegistryValueKind.String);
+            SetOpenWithVisibility(prog, offerInOpenWith);
         }
         using (var icon = hkcu.CreateSubKey($@"Software\Classes\{progId}\DefaultIcon", writable: true))
         {
@@ -221,6 +235,12 @@ public static class FileAssociationService
         {
             cmd!.SetValue("", $"\"{exePath}\" \"%1\"", RegistryValueKind.String);
         }
+    }
+
+    private static void SetOpenWithVisibility(RegistryKey key, bool visible)
+    {
+        if (visible) key.DeleteValue("NoOpenWith", throwOnMissingValue: false);
+        else key.SetValue("NoOpenWith", "", RegistryValueKind.String);
     }
 
     private static string IconReferenceForKind(string exePath, MediaKind kind)
@@ -238,8 +258,8 @@ public static class FileAssociationService
 
     private static void RemoveLegacyRegistrations(RegistryKey hkcu)
     {
-        try { hkcu.DeleteSubKeyTree(LegacyAppKey, throwOnMissingSubKey: false); } catch { }
-        try { hkcu.DeleteSubKeyTree($@"Software\Classes\{LegacyProgId}", throwOnMissingSubKey: false); } catch { }
+        // Legacy commands remain valid throughout re-registration. Only their
+        // obsolete discovery entry is retired; UserChoice and Explorer MRU are untouched.
         try { hkcu.DeleteSubKeyTree(LegacyCapabilitiesKey, throwOnMissingSubKey: false); } catch { }
 
         try

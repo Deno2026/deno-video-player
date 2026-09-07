@@ -130,17 +130,30 @@ function Register-ProgId(
     [string]$typeName,
     [string]$friendlyTypeName,
     [string]$iconReference,
-    [string]$exe
+    [string]$exe,
+    [bool]$hideFromOpenWith = $false
 ) {
-    New-Item -Path "HKCU:\Software\Classes\$progId" -Force | Out-Null
+    $progIdKey = "HKCU:\Software\Classes\$progId"
+    if (-not (Test-Path $progIdKey)) {
+        New-Item -Path $progIdKey -Force | Out-Null
+    }
+    if ($hideFromOpenWith) {
+        New-ItemProperty -Path $progIdKey -Name 'NoOpenWith' -Value '' -PropertyType String -Force | Out-Null
+    } else {
+        Remove-ItemProperty -Path $progIdKey -Name 'NoOpenWith' -ErrorAction SilentlyContinue
+    }
     Set-ItemProperty -Path "HKCU:\Software\Classes\$progId" `
         -Name '(Default)' -Value $typeName -Force
     Set-ItemProperty -Path "HKCU:\Software\Classes\$progId" `
         -Name 'FriendlyTypeName' -Value $friendlyTypeName -Force
-    New-Item -Path "HKCU:\Software\Classes\$progId\DefaultIcon" -Force | Out-Null
+    if (-not (Test-Path "$progIdKey\DefaultIcon")) {
+        New-Item -Path "$progIdKey\DefaultIcon" -Force | Out-Null
+    }
     Set-ItemProperty -Path "HKCU:\Software\Classes\$progId\DefaultIcon" `
         -Name '(Default)' -Value $iconReference -Force
-    New-Item -Path "HKCU:\Software\Classes\$progId\shell\open\command" -Force | Out-Null
+    if (-not (Test-Path "$progIdKey\shell\open\command")) {
+        New-Item -Path "$progIdKey\shell\open\command" -Force | Out-Null
+    }
     Set-ItemProperty -Path "HKCU:\Software\Classes\$progId\shell\open\command" `
         -Name '(Default)' -Value ('"' + $exe + '" "%1"') -Force
 }
@@ -174,14 +187,17 @@ function Install-DenoVideoPlayer {
     $legacyOpenWithProg = 'Applications\DenoPlayer.exe'
     $legacyCapabilities = 'Software\DenoPlayer\Capabilities'
 
-    Remove-Item -Path $LegacyAppRegKey -Recurse -Force -ErrorAction SilentlyContinue
-    Remove-Item -Path "HKCU:\Software\Classes\$legacyProgId" -Recurse -Force -ErrorAction SilentlyContinue
     Remove-Item -Path "HKCU:\$legacyCapabilities" -Recurse -Force -ErrorAction SilentlyContinue
 
     # 1) HKCU Application key — "Open with" menu / SupportedTypes
-    New-Item -Path $AppRegKey -Force | Out-Null
+    if (-not (Test-Path $AppRegKey)) {
+        New-Item -Path $AppRegKey -Force | Out-Null
+    }
     Set-ItemProperty -Path $AppRegKey -Name 'FriendlyAppName' -Value 'Deno Video Player' -Force
-    New-Item -Path "$AppRegKey\shell\open\command" -Force | Out-Null
+    Remove-ItemProperty -Path $AppRegKey -Name 'NoOpenWith' -ErrorAction SilentlyContinue
+    if (-not (Test-Path "$AppRegKey\shell\open\command")) {
+        New-Item -Path "$AppRegKey\shell\open\command" -Force | Out-Null
+    }
     Set-ItemProperty -Path "$AppRegKey\shell\open\command" -Name '(Default)' `
         -Value ('"' + $exe + '" "%1"') -Force
     Remove-Item -Path "$AppRegKey\SupportedTypes" -Recurse -Force -ErrorAction SilentlyContinue
@@ -190,10 +206,15 @@ function Install-DenoVideoPlayer {
         Set-ItemProperty -Path "$AppRegKey\SupportedTypes" -Name $e -Value '' -Force
     }
 
-    # 구버전 UserChoice가 DenoPlayer.exe를 가리켜도 현재 실행 파일로 연결한다.
-    New-Item -Path $LegacyAppRegKey -Force | Out-Null
+    # Keep old choices working, but do not advertise the compatibility alias again.
+    if (-not (Test-Path $LegacyAppRegKey)) {
+        New-Item -Path $LegacyAppRegKey -Force | Out-Null
+    }
     Set-ItemProperty -Path $LegacyAppRegKey -Name 'FriendlyAppName' -Value 'Deno Video Player' -Force
-    New-Item -Path "$LegacyAppRegKey\shell\open\command" -Force | Out-Null
+    New-ItemProperty -Path $LegacyAppRegKey -Name 'NoOpenWith' -Value '' -PropertyType String -Force | Out-Null
+    if (-not (Test-Path "$LegacyAppRegKey\shell\open\command")) {
+        New-Item -Path "$LegacyAppRegKey\shell\open\command" -Force | Out-Null
+    }
     Set-ItemProperty -Path "$LegacyAppRegKey\shell\open\command" -Name '(Default)' `
         -Value ('"' + $exe + '" "%1"') -Force
 
@@ -222,16 +243,20 @@ function Install-DenoVideoPlayer {
         -typeName 'Deno Video Player Media File' `
         -friendlyTypeName 'Deno Video Player Media' `
         -iconReference ('"' + $exe + '",0') `
-        -exe $exe
+        -exe $exe `
+        -hideFromOpenWith $true
     Register-ProgId `
         -progId $LegacyProgId `
         -typeName 'Deno Video Player Media File' `
         -friendlyTypeName 'Deno Video Player Media' `
         -iconReference ('"' + $exe + '",0') `
-        -exe $exe
+        -exe $exe `
+        -hideFromOpenWith $true
 
     # 3) Capabilities + RegisteredApplications — Settings "기본 앱"에 등장
-    New-Item -Path "HKCU:\$capabilities" -Force | Out-Null
+    if (-not (Test-Path "HKCU:\$capabilities")) {
+        New-Item -Path "HKCU:\$capabilities" -Force | Out-Null
+    }
     Set-ItemProperty -Path "HKCU:\$capabilities" `
         -Name 'ApplicationName' -Value 'Deno Video Player' -Force
     Set-ItemProperty -Path "HKCU:\$capabilities" `
@@ -246,19 +271,23 @@ function Install-DenoVideoPlayer {
         Set-ItemProperty -Path "HKCU:\$capabilities\FileAssociations" `
             -Name $e -Value (Get-ProgIdForExtension $e) -Force
     }
-    New-Item -Path 'HKCU:\Software\RegisteredApplications' -Force | Out-Null
+    # Force on an existing registry key erases its contents, including other apps.
+    if (-not (Test-Path 'HKCU:\Software\RegisteredApplications')) {
+        New-Item -Path 'HKCU:\Software\RegisteredApplications' -Force | Out-Null
+    }
     Remove-ItemProperty -Path 'HKCU:\Software\RegisteredApplications' `
         -Name 'Deno Player' -ErrorAction SilentlyContinue
     Set-ItemProperty -Path 'HKCU:\Software\RegisteredApplications' `
         -Name 'Deno Video Player' -Value $capabilities -Force
 
-    # 4) Per-extension OpenWithProgids — Set-ItemProperty가 backslash 포함 값 이름을
-    #    silently drop하므로 .NET API 직접 사용. ProgID + Applications\... 둘 다 추가
+    # 4) Advertise only the media-kind ProgID per extension, preserving other apps.
+    #    Use the .NET API to remove our old value names containing backslashes.
     foreach ($e in $AllExt) {
         $sub = $hkcu.CreateSubKey("Software\Classes\$e\OpenWithProgids", $true)
         try {
             $sub.DeleteValue($legacyProgId, $false)
             $sub.DeleteValue($legacyOpenWithProg, $false)
+            $sub.DeleteValue($openWithProg, $false)
             foreach ($progId in $CurrentProgIds) {
                 $sub.DeleteValue($progId, $false)
             }
@@ -266,10 +295,6 @@ function Install-DenoVideoPlayer {
             if ($DefaultExtLookup.ContainsKey($e.ToLowerInvariant())) {
                 $sub.SetValue((Get-ProgIdForExtension $e), [byte[]]@(),
                               [Microsoft.Win32.RegistryValueKind]::None)
-                $sub.SetValue($openWithProg, [byte[]]@(),
-                              [Microsoft.Win32.RegistryValueKind]::None)
-            } else {
-                $sub.DeleteValue($openWithProg, $false)
             }
         } finally { $sub.Close() }
     }
