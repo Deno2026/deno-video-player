@@ -10,6 +10,7 @@ namespace DenoVideoPlayer.Services;
 public sealed class MpvProcessService : IDisposable
 {
     private long _processGeneration;
+    private readonly object _lifecycleSync = new();
 
     public string PipeName { get; }
     public Process? Process { get; private set; }
@@ -35,11 +36,35 @@ public sealed class MpvProcessService : IDisposable
     public bool MpvAvailable => RuntimeExecutableValidator.IsUsable(MpvPath, "--version");
 
     public void Start(IntPtr videoHostHwnd)
+        => StartCore(videoHostHwnd, CancellationToken.None, Volatile.Read(ref _processGeneration));
+
+    public Task StartAsync(IntPtr videoHostHwnd, CancellationToken cancellationToken = default)
     {
-        if (Process is { HasExited: false }) return;
+        var generation = Volatile.Read(ref _processGeneration);
+        return Task.Run(() => StartCore(videoHostHwnd, cancellationToken, generation), cancellationToken);
+    }
+
+    private void StartCore(IntPtr videoHostHwnd, CancellationToken cancellationToken, long expectedGeneration)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
         if (!MpvAvailable)
             throw new LocalizedDetailException(
                 new LocalizedText("MpvExecutableMissing", MpvPath));
+
+        lock (_lifecycleSync)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            // Dispose/recovery may run while the version probe is in flight.
+            // Never publish a late child after that owner has already shut down.
+            if (expectedGeneration != _processGeneration)
+                throw new OperationCanceledException("Playback startup was superseded.");
+            if (Process is { HasExited: false }) return;
+            StartValidated(videoHostHwnd);
+        }
+    }
+
+    private void StartValidated(IntPtr videoHostHwnd)
+    {
 
         var pipePath = $@"\\.\pipe\{PipeName}";
         var psi = new ProcessStartInfo
@@ -125,9 +150,13 @@ public sealed class MpvProcessService : IDisposable
     {
         // Invalidate the captured generation before stopping the process so a
         // delayed Exited callback cannot be mistaken for an unexpected crash.
-        Interlocked.Increment(ref _processGeneration);
-        var process = Process;
-        Process = null;
+        Process? process;
+        lock (_lifecycleSync)
+        {
+            Interlocked.Increment(ref _processGeneration);
+            process = Process;
+            Process = null;
+        }
         try
         {
             if (process is { HasExited: false })

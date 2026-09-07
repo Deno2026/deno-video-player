@@ -21,12 +21,21 @@ public static class AppLog
         System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "DenoVideoPlayer");
     private static readonly string FilePath = System.IO.Path.Combine(Dir, "log.txt");
     private static bool _started;
+    private static BufferedLogWriter? _writer;
 
     public static string Path => FilePath;
 
     public static void Start(string sessionTag)
     {
         try { Directory.CreateDirectory(Dir); } catch { }
+        lock (Sync)
+        {
+            if (_writer is null)
+            {
+                _writer = new BufferedLogWriter(AppendLine);
+                AppDomain.CurrentDomain.ProcessExit += (_, _) => Shutdown();
+            }
+        }
         _started = true;
         Info($"--- session start [{sessionTag}] pid={Environment.ProcessId} cwd={Environment.CurrentDirectory}");
     }
@@ -36,19 +45,27 @@ public static class AppLog
     public static void Warn(string msg)  => Write(Level.Warn, msg);
     public static void Error(string msg, Exception? ex = null)
     {
-        Write(Level.Error, ex is null ? msg : $"{msg} :: {ex.GetType().Name}: {ex.Message}");
-        if (ex is not null) Write(Level.Error, ex.StackTrace ?? "(no stack)");
+        Write(Level.Error, ex is null ? msg : $"{msg} :: {ex.GetType().Name}: {ex.Message}\n{ex.StackTrace ?? "(no stack)"}");
     }
+
+    public static bool Flush(int timeoutMs = 500) => _writer?.Flush(timeoutMs) ?? true;
+    public static bool Shutdown(int timeoutMs = 750) => _writer?.CompleteAndWait(timeoutMs) ?? true;
 
     private static void Write(Level lv, string msg)
     {
         if (!_started) return;
+        // Timestamp belongs to the originating event, not the delayed disk write.
+        var line = $"[{DateTime.Now:yyyy-MM-dd HH:mm:ss.fff}] {lv,-5} {msg}\n";
+        _writer?.Write(line, critical: lv is Level.Warn or Level.Error);
+    }
+
+    private static void AppendLine(string line)
+    {
         try
         {
             lock (Sync)
             {
                 RotateIfNeeded();
-                var line = $"[{DateTime.Now:yyyy-MM-dd HH:mm:ss.fff}] {lv,-5} {msg}\n";
                 File.AppendAllText(FilePath, line, new UTF8Encoding(false));
             }
         }

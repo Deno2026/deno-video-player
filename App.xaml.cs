@@ -34,12 +34,14 @@ public partial class App : Application
         {
             var msg = ex.ExceptionObject?.ToString() ?? "unknown";
             AppLog.Error("UnhandledException", ex.ExceptionObject as Exception);
+            AppLog.Flush();
             MessageBox.Show(LocalizationService.F("UnexpectedError", msg), "Deno Video Player",
                 MessageBoxButton.OK, MessageBoxImage.Error);
         };
         DispatcherUnhandledException += (_, args) =>
         {
             AppLog.Error("DispatcherUnhandledException", args.Exception);
+            AppLog.Flush();
             MessageBox.Show(LocalizationService.F("UiError", args.Exception.Message), "Deno Video Player",
                 MessageBoxButton.OK, MessageBoxImage.Error);
             args.Handled = true;
@@ -77,6 +79,7 @@ public partial class App : Application
         _updateCts = null;
         _single?.Dispose();
         _single = null;
+        AppLog.Shutdown();
     }
 
     private static void StartUpdateLoop(ViewModels.MainViewModel? vm, CancellationToken ct)

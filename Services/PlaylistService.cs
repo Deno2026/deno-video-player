@@ -18,7 +18,12 @@ public sealed class PlaylistService
     public List<MediaItem> BuildFromFile(
         string filePath,
         PlaylistSortMode sortMode = PlaylistSortMode.NameAscending)
+        => BuildFromFile(filePath, sortMode, CancellationToken.None);
+
+    public List<MediaItem> BuildFromFile(
+        string filePath, PlaylistSortMode sortMode, CancellationToken cancellationToken)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         var list = new List<MediaItem>();
         if (string.IsNullOrWhiteSpace(filePath)) return list;
         // CLI 인자/드롭에서 forward-slash로 들어올 수 있어 GetFullPath로 백슬래시 정규화.
@@ -36,8 +41,9 @@ public sealed class PlaylistService
         // 이미지 → 이미지만. ComfyUI 폴더처럼 같은 이름의 .mp4 옆에 .png 미리보기가
         // 섞여있어도 깔끔하게 영상만 보임.
         var seedKind = MediaKindExtensions.FromPath(filePath);
-        foreach (var p in GetPlayableFilesSorted(folder, sortMode))
+        foreach (var p in GetPlayableFilesSorted(folder, sortMode, cancellationToken))
         {
+            cancellationToken.ThrowIfCancellationRequested();
             if (MediaKindExtensions.FromPath(p) == seedKind)
                 list.Add(new MediaItem(p));
         }
@@ -54,7 +60,12 @@ public sealed class PlaylistService
     public IReadOnlyList<string> GetPlayableFilesSorted(
         string directory,
         PlaylistSortMode sortMode = PlaylistSortMode.NameAscending)
+        => GetPlayableFilesSorted(directory, sortMode, CancellationToken.None);
+
+    public IReadOnlyList<string> GetPlayableFilesSorted(
+        string directory, PlaylistSortMode sortMode, CancellationToken cancellationToken)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         if (string.IsNullOrWhiteSpace(directory) || !Directory.Exists(directory))
             return Array.Empty<string>();
 
@@ -65,6 +76,7 @@ public sealed class PlaylistService
             // 분리 드라이브/네트워크 폴더가 도중에 끊겨도 UI까지 예외가 새지 않는다.
             foreach (var path in Directory.EnumerateFiles(directory, "*", SearchOption.TopDirectoryOnly))
             {
+                cancellationToken.ThrowIfCancellationRequested();
                 if (!MediaKindExtensions.IsSupported(path)) continue;
                 files.Add(new FileSnapshot(
                     path,
@@ -80,7 +92,9 @@ public sealed class PlaylistService
 
         // 기본 이름순은 추가 metadata I/O 없이 정렬한다. 날짜순을 고른 경우에도
         // 생성 시각은 항목당 한 번만 읽고 메모리 snapshot을 정렬한다.
+        cancellationToken.ThrowIfCancellationRequested();
         files.Sort((left, right) => CompareSnapshots(left, right, sortMode));
+        cancellationToken.ThrowIfCancellationRequested();
         return files.Select(file => file.Path).ToArray();
     }
 

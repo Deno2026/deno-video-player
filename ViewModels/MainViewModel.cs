@@ -382,6 +382,10 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
     private int _playlistRevision;
     private int _playlistSortRequestRevision;
     private int _openRequestRevision;
+    private CancellationTokenSource? _playlistLoadCts;
+    private MediaItem? _pendingPlaylistMedia;
+    private int _pendingPlaylistRevision;
+    private string? _pendingPlaylistEndReason;
     private System.Windows.Threading.DispatcherOperation? _playlistSortSaveOperation;
 
     public PlaylistSortMode PlaylistSort => _playlistSort;
@@ -1175,6 +1179,7 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
 
     private void TogglePlayPause()
     {
+        _pendingPlaylistEndReason = null;
         if (State == PlayerState.Failed &&
             FailureKind == PlayerFailureKind.Backend)
         {
@@ -1262,6 +1267,7 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
 
     private void StartOpenPath(string path, IReadOnlyList<string>? subtitles)
     {
+        CancelPendingPlaylist();
         var requestRevision = Interlocked.Increment(ref _openRequestRevision);
         Services.AppLog.Info($"OpenPath: '{path}' state={State} ipcConn={_ipc.IsConnected}");
         if (string.IsNullOrWhiteSpace(path)) { Services.AppLog.Warn("OpenPath: empty path"); return; }
@@ -1286,21 +1292,51 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
         }
 
         var sortMode = PlaylistSort;
-        _ = BuildAndOpenPathAsync(path, sortMode, requestRevision, subtitles);
+        var media = new MediaItem(path);
+        var loadCts = CancellationTokenSource.CreateLinkedTokenSource(_lifetimeCts.Token);
+        _playlistLoadCts = loadCts;
+        _pendingPlaylistMedia = media;
+        _pendingPlaylistRevision = requestRevision;
+
+        // The selected file is independent of how long its siblings take to enumerate.
+        // Reconciliation below only replaces the list: never reload this seed or subtitles.
+        CompletePreparedOpen(path, new[] { media }, sortMode, requestRevision, subtitles);
+        _ = BuildAndOpenPathAsync(path, sortMode, requestRevision, media, loadCts);
     }
 
     private async Task BuildAndOpenPathAsync(
         string path,
         PlaylistSortMode sortMode,
         int requestRevision,
-        IReadOnlyList<string>? subtitles)
+        MediaItem seed,
+        CancellationTokenSource loadCts)
     {
-        IReadOnlyList<MediaItem> items;
         try
         {
-            items = await Task.Run(
-                () => (IReadOnlyList<MediaItem>)_playlistSvc.BuildFromFile(path, sortMode),
-                _lifetimeCts.Token).ConfigureAwait(false);
+            var token = loadCts.Token;
+            IReadOnlyList<MediaItem> items = await Task.Run(
+                () => _playlistSvc.BuildFromFile(path, sortMode, token), token);
+            // A sort selection while enumeration is pending must not reopen the video.
+            while (!token.IsCancellationRequested && PlaylistSort != sortMode)
+            {
+                sortMode = PlaylistSort;
+                items = await Task.Run(() => _playlistSvc.SortItems(items, sortMode), token);
+            }
+            if (token.IsCancellationRequested || requestRevision != _openRequestRevision ||
+                !ReferenceEquals(_pendingPlaylistMedia, seed) || !ReferenceEquals(CurrentMedia, seed))
+                return;
+
+            var reconciled = items.Select(item => PathsEqual(item.FullPath, seed.FullPath) ? seed : item).ToList();
+            if (!reconciled.Contains(seed)) reconciled.Add(seed);
+            Playlist = new ObservableCollection<MediaItem>(reconciled);
+            Interlocked.Increment(ref _playlistRevision);
+            var endReason = _pendingPlaylistEndReason;
+            _pendingPlaylistMedia = null;
+            _pendingPlaylistEndReason = null;
+            RaisePlaylistNavigation();
+            PlaylistOrderChanged?.Invoke();
+            if (endReason is not null && !IsPaused && State != PlayerState.Failed)
+                OnEndFile(endReason);
         }
         catch (OperationCanceledException)
         {
@@ -1308,25 +1344,38 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
         }
         catch (Exception ex)
         {
-            if (_lifetimeCts.IsCancellationRequested) return;
+            if (loadCts.IsCancellationRequested) return;
             Services.AppLog.Error("Playlist build failed", ex);
-            OnUi(() =>
+            if (requestRevision == _openRequestRevision)
             {
-                if (_lifetimeCts.IsCancellationRequested) return;
-                if (requestRevision != Volatile.Read(ref _openRequestRevision)) return;
-                SetLocalizedFailure(PlayerFailureKind.Media,
-                    "OpenFolderFailed", ex.Message);
-            });
-            return;
+                // The selected media can still play even when folder enumeration fails.
+                _pendingPlaylistMedia = null;
+                _pendingPlaylistEndReason = null;
+                Toast?.Invoke(LF("OpenFolderFailed", ex.Message));
+            }
         }
+        finally
+        {
+            if (ReferenceEquals(_playlistLoadCts, loadCts)) _playlistLoadCts = null;
+            loadCts.Dispose();
+        }
+    }
 
-        if (_lifetimeCts.IsCancellationRequested) return;
-        OnUi(() => CompletePreparedOpen(
-            path,
-            items,
-            sortMode,
-            requestRevision,
-            subtitles));
+    private void CancelPendingPlaylist()
+    {
+        _playlistLoadCts?.Cancel(); // The owning async operation disposes its CTS.
+        _playlistLoadCts = null;
+        _pendingPlaylistMedia = null;
+        _pendingPlaylistEndReason = null;
+    }
+
+    private void RaisePlaylistNavigation()
+    {
+        Raise(nameof(CurrentIndex));
+        Raise(nameof(HasNext));
+        Raise(nameof(HasPrev));
+        NextCommand.RaiseCanExecuteChanged();
+        PrevCommand.RaiseCanExecuteChanged();
     }
 
     private void OpenFirstPlayableFolder(
@@ -1343,6 +1392,7 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
             .ToArray();
         if (validDirectories.Length == 0) return;
 
+        CancelPendingPlaylist();
         var requestRevision = Interlocked.Increment(ref _openRequestRevision);
         var sortMode = PlaylistSort;
         _ = BuildAndOpenFirstFolderAsync(
@@ -1540,6 +1590,9 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
     {
         Services.AppLog.Info($"PlayMedia: {media?.FileName ?? "(null)"}");
         if (media is null) return;
+        _pendingPlaylistEndReason = null;
+        if (_pendingPlaylistMedia is not null && !ReferenceEquals(media, _pendingPlaylistMedia))
+            CancelPendingPlaylist();
         if (!PlayerFailurePolicy.CanStartMediaPlayback(
                 State,
                 FailureKind,
@@ -1554,7 +1607,7 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
         }
         var mediaChanged = !ReferenceEquals(CurrentMedia, media);
         if (mediaChanged) ResetPerMediaState();
-        foreach (var m in Playlist) m.IsPlaying = false;
+        if (CurrentMedia is { } previousMedia) previousMedia.IsPlaying = false;
         media.IsPlaying = true;
         media.HasError = false;
         media.ErrorMessage = null;
@@ -1613,6 +1666,7 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
 
     private void SeekBy(double delta)
     {
+        _pendingPlaylistEndReason = null;
         if (CurrentMedia is null || CurrentMedia.Kind == MediaKind.Image) return;
         // EOF 상태에서 ← 누르면: 끝에서 delta초 뒤로 + 자동 재생
         if (IsAtEnd)
@@ -1700,6 +1754,7 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
     private int _seekRevision;
     public void BeginSeek()
     {
+        _pendingPlaylistEndReason = null;
         Interlocked.Increment(ref _seekRevision);
         Seeking = true;
     }
@@ -1711,6 +1766,7 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
     /// </summary>
     public async void EndSeek(double seconds)
     {
+        _pendingPlaylistEndReason = null;
         var revision = Volatile.Read(ref _seekRevision);
         _ = _ipc.SeekAbsolute(seconds);
         if (IsAtEnd)
@@ -1733,6 +1789,7 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
     /// UI 반영이 늦음. 즉시 set으로 SeekBar Value/시간 표시가 바로 따라옴.</summary>
     public void LiveSeek(double seconds)
     {
+        _pendingPlaylistEndReason = null;
         TimePos = seconds;
         _ = _ipc.SeekAbsolute(seconds);
     }
@@ -1862,6 +1919,15 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
                 {
                     Services.AppLog.Info("  -> RepeatOne replay");
                     PlayMedia(CurrentMedia);
+                    return;
+                }
+
+                // Short clips may end before a large/slow directory has completed.
+                // Resume this one EOF against the completed list, not a one-item shuffle/wrap.
+                if (_pendingPlaylistRevision == _openRequestRevision &&
+                    ReferenceEquals(CurrentMedia, _pendingPlaylistMedia))
+                {
+                    _pendingPlaylistEndReason = reason ?? "eof";
                     return;
                 }
 
@@ -2289,6 +2355,7 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
 
     public void Dispose()
     {
+        CancelPendingPlaylist();
         try { _lifetimeCts.Cancel(); } catch { }
         LocalizationService.LanguageChanged -= OnLanguageChanged;
         _ipc.Dispose();

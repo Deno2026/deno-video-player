@@ -260,7 +260,10 @@ public partial class MainWindow : Window
     private void OnApplicationActivated(object? sender, EventArgs e)
     {
         if (!_closing)
+        {
             UpdateEffectiveTopmost();
+            RefreshPointerPollingMode();
+        }
     }
 
     private void OnApplicationDeactivated(object? sender, EventArgs e)
@@ -269,7 +272,10 @@ public partial class MainWindow : Window
         Dispatcher.BeginInvoke(new Action(() =>
         {
             if (!_closing)
+            {
                 UpdateEffectiveTopmost();
+                RefreshPointerPollingMode();
+            }
         }), DispatcherPriority.Input);
     }
 
@@ -309,9 +315,14 @@ public partial class MainWindow : Window
         if (_closing || _mpvStartupOrRecovery) return false;
 
         // FFmpeg는 trim/export 시에만 필요하다. 시작 경로에서는 mpv cache만 확인한다.
-        RuntimeDependencyService.PreserveExistingMpvCache();
+        var mpvAvailable = await Task.Run(() =>
+        {
+            RuntimeDependencyService.PreserveExistingMpvCache();
+            return _mpvProc.MpvAvailable;
+        });
+        if (_closing) return false;
 
-        if (!_mpvProc.MpvAvailable)
+        if (!mpvAvailable)
         {
             _vm.State = PlayerState.Loading;
             _vm.SetLocalizedStatus("FirstRunStageChecking");
@@ -320,7 +331,7 @@ public partial class MainWindow : Window
                 UpdateFirstRunPrepareStatus,
                 _runtimePrepareCts.Token);
             if (_closing) return false;
-            if (!prepared.Success || !_mpvProc.MpvAvailable)
+            if (!prepared.Success || !await Task.Run(() => _mpvProc.MpvAvailable))
             {
                 _vm.SetLocalizedFailure(
                     PlayerFailureKind.Backend,
@@ -388,7 +399,8 @@ public partial class MainWindow : Window
 
     private async Task StartMpvAndConnectAsync()
     {
-        _mpvProc.Start(_videoHost.Hwnd);
+        await _mpvProc.StartAsync(_videoHost.Hwnd, _runtimePrepareCts.Token);
+        if (_closing) return;
         if (!await _vm.ConnectIpcAsync())
             throw new LocalizedDetailException(
                 new LocalizedText("MpvIpcFailed"));
@@ -425,7 +437,7 @@ public partial class MainWindow : Window
             UpdateFirstRunPrepareStatus,
             _runtimePrepareCts.Token);
         if (_closing) return false;
-        if (!prepared.Success || !_mpvProc.MpvAvailable)
+        if (!prepared.Success || !await Task.Run(() => _mpvProc.MpvAvailable))
             throw new LocalizedDetailException(
                 new LocalizedText(
                     "FirstRunPrepareFailed",
@@ -475,7 +487,8 @@ public partial class MainWindow : Window
             _mpvProc.Dispose();
             await Task.Delay(200);
             if (_closing) return;
-            _mpvProc.Start(_videoHost.Hwnd);
+            await _mpvProc.StartAsync(_videoHost.Hwnd, _runtimePrepareCts.Token);
+            if (_closing) return;
             if (!await _vm.ConnectIpcAsync())
                 throw new LocalizedDetailException(
                     new LocalizedText("MpvIpcFailed"));
@@ -640,6 +653,7 @@ public partial class MainWindow : Window
     {
         UpdateMaxRestoreButton();
         SyncAmbientVisualAnimations();
+        RefreshPointerPollingMode();
         SyncPlaylistWindowPosition();
         SyncRecentWindowPosition();
         // 최소화될 때 playlist도 같이 숨김 (Owner가 minimize면 자동이긴 하지만 명시)
@@ -1372,13 +1386,41 @@ public partial class MainWindow : Window
 
     private DispatcherTimer? _pointerPoll;
     private Point _lastPollMouse;
+    private bool _pointerPollingIdle;
 
     private void StartPointerPolling()
     {
         if (_pointerPoll is not null) return;
         _pointerPoll = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(30) };
         _pointerPoll.Tick += OnPointerPollTick;
-        _pointerPoll.Start();
+        RefreshPointerPollingMode();
+    }
+
+    private bool RefreshPointerPollingMode()
+    {
+        if (_pointerPoll is null || _closing) return false;
+        var interval = PointerPollingPolicy.IntervalMilliseconds(
+            WindowState == WindowState.Minimized, IsCurrentProcessForeground());
+        if (interval == 0)
+            _pointerPoll.Stop();
+        else
+        {
+            var cadence = TimeSpan.FromMilliseconds(interval);
+            if (_pointerPoll.Interval != cadence) _pointerPoll.Interval = cadence;
+            if (!_pointerPoll.IsEnabled) _pointerPoll.Start();
+        }
+        var idle = interval != 30;
+        if (idle)
+        {
+            UpdateEdgePanelHover(default, 0, 0, 0, 0, cursorAvailable: false);
+            if (!_pointerPollingIdle)
+            {
+                EndVideoPanDrag("pointer-idle");
+                Mouse.OverrideCursor = null;
+            }
+        }
+        _pointerPollingIdle = idle;
+        return !idle;
     }
 
     private void InstallMouseWheelHook()
@@ -1576,6 +1618,7 @@ public partial class MainWindow : Window
     private void OnPointerPollTick(object? sender, EventArgs e)
     {
         if (_closing) return;
+        if (!RefreshPointerPollingMode()) return;
         if (_ownedModalOpen)
         {
             UpdateEdgePanelHover(default, 0, 0, 0, 0, cursorAvailable: false);

@@ -1,0 +1,86 @@
+using System.Diagnostics;
+using System.Threading.Channels;
+
+namespace DenoVideoPlayer.Services;
+
+/// <summary>Bounded best-effort routine logging. Critical diagnostics retain a synchronous path.</summary>
+public sealed class BufferedLogWriter
+{
+    private readonly Channel<string> _queue;
+    private readonly Action<string> _sink;
+    private readonly object _sinkSync = new();
+    private readonly AutoResetEvent _progress = new(false);
+    private readonly Task _worker;
+    private long _accepted;
+    private long _completed;
+    private long _dropped;
+
+    public long DroppedCount => Interlocked.Read(ref _dropped);
+
+    public BufferedLogWriter(Action<string> sink, int capacity = 1024)
+    {
+        _sink = sink;
+        _queue = Channel.CreateBounded<string>(new BoundedChannelOptions(capacity)
+        {
+            SingleReader = true,
+            FullMode = BoundedChannelFullMode.Wait,
+            AllowSynchronousContinuations = false
+        });
+        _worker = Task.Run(DrainAsync);
+    }
+
+    public void Write(string line, bool critical = false)
+    {
+        if (critical)
+        {
+            // Error storms must not silently discard diagnostics to keep the UI fast.
+            WriteToSink(line);
+            return;
+        }
+        if (_queue.Writer.TryWrite(line)) Interlocked.Increment(ref _accepted);
+        else Interlocked.Increment(ref _dropped);
+    }
+
+    private async Task DrainAsync()
+    {
+        long reportedDrops = 0;
+        await foreach (var line in _queue.Reader.ReadAllAsync().ConfigureAwait(false))
+        {
+            WriteToSink(line);
+            var dropped = DroppedCount;
+            if (dropped != reportedDrops)
+            {
+                WriteToSink($"[{DateTime.Now:yyyy-MM-dd HH:mm:ss.fff}] Warn  Routine log queue full; skipped {dropped - reportedDrops} lines.\n");
+                reportedDrops = dropped;
+            }
+            Interlocked.Increment(ref _completed);
+            _progress.Set();
+        }
+    }
+
+    private void WriteToSink(string line)
+    {
+        try { lock (_sinkSync) _sink(line); }
+        catch { /* Logging must never fail playback or shutdown. */ }
+    }
+
+    public bool Flush(int timeoutMs = 500)
+    {
+        var target = Interlocked.Read(ref _accepted);
+        var timer = Stopwatch.StartNew();
+        while (Interlocked.Read(ref _completed) < target)
+        {
+            var remaining = timeoutMs - (int)timer.ElapsedMilliseconds;
+            if (remaining <= 0) return false;
+            _progress.WaitOne(remaining);
+        }
+        return true;
+    }
+
+    public bool CompleteAndWait(int timeoutMs = 750)
+    {
+        _queue.Writer.TryComplete();
+        try { return _worker.Wait(timeoutMs); }
+        catch { return false; }
+    }
+}
