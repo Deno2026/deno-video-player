@@ -57,10 +57,10 @@ public partial class ToastWindow : Window
         var ownerTop = Owner.Top;
         var ownerW = Owner.ActualWidth;
         var ownerH = Owner.ActualHeight;
-        // Maximized면 RestoreBounds가 의미 없음 — WorkArea로.
-        if (Owner.WindowState == WindowState.Maximized)
+        // Maximized면 RestoreBounds가 의미 없음 — 플레이어가 있는 모니터의 WorkArea로.
+        if (Owner.WindowState == WindowState.Maximized && Owner is MainWindow player)
         {
-            var wa = SystemParameters.WorkArea;
+            var wa = player.GetCurrentMonitorWorkAreaBounds();
             ownerLeft = wa.Left;
             ownerTop = wa.Top;
             ownerW = wa.Width;

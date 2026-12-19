@@ -18,6 +18,7 @@ public enum EdgePanelAction
 
 /// <summary>
 /// Tracks deliberate edge-handle dwell and only dismisses panels opened by hover.
+/// Also tells a press that still aims at a handle under its panel from a panel click.
 /// The caller owns rendering and acknowledges completed opens/closes explicitly.
 /// </summary>
 public sealed class EdgePanelHoverController
@@ -25,10 +26,9 @@ public sealed class EdgePanelHoverController
     public const double HandleWidth = 4;
     public const double HandleHeight = 96;
     // Give the thin visual handle a forgiving target without enlarging its UI.
-    public const double HotZoneWidth = 36;
-    public const double HotZoneHeight = 160;
-    // Two foreground pointer-poll frames: deliberate, but perceptually immediate.
-    public const long OpenDelayMs = 60;
+    public const double HotZoneWidth = 20;
+    public const double HotZoneHeight = 128;
+    public const long OpenDelayMs = 120;
     // Brief excursions are tolerated; the existing slide handles the actual exit.
     public const long CloseDelayMs = 180;
 
@@ -37,6 +37,7 @@ public sealed class EdgePanelHoverController
     private long _pendingSince;
     private long? _outsideSince;
     private bool _requiresHandleExit;
+    private EdgePanelSide _handleAimSide;
 
     public EdgePanelSide HoverOpenedSide { get; private set; }
 
@@ -67,6 +68,11 @@ public sealed class EdgePanelHoverController
     {
         if (target == EdgePanelSide.None)
             _requiresHandleExit = false;
+        // An aim starts on the uncovered handle and survives its panel sliding over it;
+        // entering the zone over an already open panel aims at that panel instead.
+        _handleAimSide = target != EdgePanelSide.None && (target != _openedSide || _handleAimSide == target)
+            ? target
+            : EdgePanelSide.None;
 
         if (!enabled)
         {
@@ -115,6 +121,17 @@ public sealed class EdgePanelHoverController
             ? CloseAction(HoverOpenedSide)
             : EdgePanelAction.None;
     }
+
+    /// <summary>
+    /// True when a press at <paramref name="pressTarget"/> on the open <paramref name="panel"/>
+    /// continues an aim at that panel's handle: the pointer reached the handle before the
+    /// panel covered it and has not left the handle zone since.
+    /// </summary>
+    public bool IsHandleAimedPress(EdgePanelSide panel, EdgePanelSide pressTarget) =>
+        panel != EdgePanelSide.None && pressTarget == panel && _handleAimSide == panel;
+
+    /// <summary>A handle click proves the pointer is on the uncovered handle, even between polls.</summary>
+    public void HandleClicked(EdgePanelSide side) => _handleAimSide = side;
 
     public void Opened(EdgePanelSide side, bool byHover)
     {

@@ -67,8 +67,9 @@ public partial class App : Application
             return;
         }
 
-        // 소유권은 창 상태 저장(MainWindow.Closing)이 끝난 뒤 놓는다. 그 사이 새 실행이 인자를 맡기면 사라진다.
-        _win.Closing += (_, _) => _single?.BeginShutdown();
+        // 소유권은 설정 저장 직후, mpv 정리(최대 1.5초) 전에 놓는다. 새 실행은 저장된 설정을 읽고,
+        // 정리 중인 창에 인자를 맡겨 잃어버리지 않는다.
+        _win.CloseStatePersisted += () => _single?.BeginShutdown();
 
         var viewModel = _win.DataContext as ViewModels.MainViewModel;
         if (viewModel is not null)

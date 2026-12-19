@@ -13,6 +13,8 @@ public partial class RecentWindow : Window
 {
     public bool IsShown { get; private set; }
     public event Action<bool>? ShownChanged;
+    /// <summary>Screen point in device pixels; true when a press there still aims at the edge handle.</summary>
+    public Func<Point, bool>? IsHandleAimedPress { get; init; }
     public new MainViewModel? DataContext
     {
         get => base.DataContext as MainViewModel;
@@ -89,6 +91,31 @@ public partial class RecentWindow : Window
             if (!IsShown)
                 Hide();
         });
+    }
+
+    protected override void OnSourceInitialized(EventArgs e)
+    {
+        base.OnSourceInitialized(e);
+        Helpers.Win32.PreventActivation(this);
+    }
+
+    protected override void OnPreviewMouseDown(MouseButtonEventArgs e)
+    {
+        // The panel never activates, so a click from the background brings the player forward.
+        if (Owner is { IsActive: false } owner)
+            owner.Activate();
+        base.OnPreviewMouseDown(e);
+    }
+
+    protected override void OnPreviewMouseLeftButtonDown(MouseButtonEventArgs e)
+    {
+        if (IsHandleAimedPress?.Invoke(PointToScreen(e.GetPosition(this))) == true)
+        {
+            _pressedItem = null;
+            e.Handled = true;
+            return;
+        }
+        base.OnPreviewMouseLeftButtonDown(e);
     }
 
     // Hover 자동 닫기는 MainWindow가 담당한다. 최근 항목 선택 시에도 닫는다.

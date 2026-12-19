@@ -183,6 +183,7 @@ public partial class MainWindow : Window
         LocationChanged += (_, _) => SyncOverlayWindowPositionsSoon();
         SizeChanged += (_, _) =>
         {
+            UpdateMaximizedContentInset();
             SyncOverlayWindowPositionsSoon();
             _videoHost.FitVideoViewportToHost();
             ClampNativeVideoPanTarget();
@@ -603,6 +604,8 @@ public partial class MainWindow : Window
     // ============================================================
     // 닫기
     // ============================================================
+    public event Action? CloseStatePersisted;
+
     private void OnWindowClosing(object? sender, System.ComponentModel.CancelEventArgs e)
     {
         _closing = true;
@@ -645,6 +648,7 @@ public partial class MainWindow : Window
             h = WindowState == WindowState.Normal ? Height : RestoreBounds.Height;
         }
         _vm.PersistSettings(w, h, l, t, maximized);
+        CloseStatePersisted?.Invoke();
         _vm.Dispose();
         _mpvProc.Dispose();
     }
@@ -692,7 +696,7 @@ public partial class MainWindow : Window
 
     private void OnTopBarMouseMove(object sender, MouseEventArgs e)
     {
-        if (!_topBarDragArmed || e.LeftButton != MouseButtonState.Pressed) return;
+        if (!_topBarDragArmed || _vm.IsFullscreen || e.LeftButton != MouseButtonState.Pressed) return;
         var pos = e.GetPosition(this);
         if (Math.Abs(pos.X - _topBarDownPos.X) < SystemParameters.MinimumHorizontalDragDistance
             && Math.Abs(pos.Y - _topBarDownPos.Y) < SystemParameters.MinimumVerticalDragDistance) return;
@@ -1049,13 +1053,21 @@ public partial class MainWindow : Window
         if (_closing || !IsLoaded) return;
         if (_playlistWin is null)
         {
-            _playlistWin = new PlaylistWindow { Owner = this };
+            _playlistWin = new PlaylistWindow
+            {
+                Owner = this,
+                IsHandleAimedPress = screenPoint => IsEdgeHandleAimedPress(EdgePanelSide.Playlist, screenPoint)
+            };
             _playlistWin.DataContext = _vm;
             _playlistWin.ShownChanged += OnPlaylistShownChanged;
         }
         if (_recentWin is null)
         {
-            _recentWin = new RecentWindow { Owner = this };
+            _recentWin = new RecentWindow
+            {
+                Owner = this,
+                IsHandleAimedPress = screenPoint => IsEdgeHandleAimedPress(EdgePanelSide.Recent, screenPoint)
+            };
             _recentWin.DataContext = _vm;
             _recentWin.ShownChanged += OnRecentShownChanged;
         }
@@ -1120,14 +1132,26 @@ public partial class MainWindow : Window
 
     private void OnRecentEdgeHandleClick(object sender, RoutedEventArgs e)
     {
+        _edgePanelHover.HandleClicked(EdgePanelSide.Recent);
         ToggleRecentPanel();
         e.Handled = true;
     }
 
     private void OnPlaylistEdgeHandleClick(object sender, RoutedEventArgs e)
     {
+        _edgePanelHover.HandleClicked(EdgePanelSide.Playlist);
         TogglePlaylistPanel();
         e.Handled = true;
+    }
+
+    // The open panel covers its handle, so a press there is classified in the main
+    // window's client coordinates, the same space the hover hit test uses.
+    private bool IsEdgeHandleAimedPress(EdgePanelSide panel, Point screenPoint)
+    {
+        if (PresentationSource.FromVisual(Root) is null) return false;
+        var local = Root.PointFromScreen(screenPoint);
+        return _edgePanelHover.IsHandleAimedPress(panel,
+            EdgePanelHoverController.HitTest(local.X, local.Y, Root.ActualWidth, Root.ActualHeight));
     }
 
     private void UpdateEdgePanelHandleHighlight(EdgePanelSide target, bool enabled)
@@ -2919,6 +2943,32 @@ public partial class MainWindow : Window
         Panel.SetZIndex(MediaLayer, 0);
         Panel.SetZIndex(TopBar, 20);
         Panel.SetZIndex(BottomBar, 20);
+    }
+
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    [return: System.Runtime.InteropServices.MarshalAs(System.Runtime.InteropServices.UnmanagedType.Bool)]
+    private static extern bool IsZoomed(IntPtr hwnd);
+
+    // The native zoomed state keeps this independent of when WPF updates WindowState during
+    // a resize. Layout runs at once so size-dependent work after this call sees the inset.
+    private void UpdateMaximizedContentInset()
+    {
+        var inset = new Thickness(0);
+        var hwnd = new System.Windows.Interop.WindowInteropHelper(this).Handle;
+        if (hwnd != IntPtr.Zero && IsZoomed(hwnd) &&
+            GetWindowRect(hwnd, out var r) && TryGetMonitorWorkArea(hwnd, out var workArea))
+        {
+            var dpi = VisualTreeHelper.GetDpi(this);
+            inset = FullscreenWindowPolicy.MaximizedContentInset(
+                new Rect(r.Left, r.Top, r.Right - r.Left, r.Bottom - r.Top),
+                new Rect(workArea.Left, workArea.Top,
+                    workArea.Right - workArea.Left, workArea.Bottom - workArea.Top),
+                dpi.DpiScaleX <= 0 ? 1.0 : dpi.DpiScaleX,
+                dpi.DpiScaleY <= 0 ? 1.0 : dpi.DpiScaleY);
+        }
+        if (Root.Margin == inset) return;
+        Root.Margin = inset;
+        Root.UpdateLayout();
     }
 
     private void SetResizeBorderForFullscreen(bool fullscreen)

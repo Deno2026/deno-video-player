@@ -347,6 +347,8 @@
         <Setter Property="BorderBrush" Value="{StaticResource BrushBorderSubtle}"/>
         <Setter Property="SnapsToDevicePixels" Value="True"/>
         <Setter Property="FocusVisualStyle" Value="{x:Null}"/>
+        <!-- focus를 받는 항목은 클릭으로 선택(재생 중 표시)이 옮겨지고 Space/방향키를 가져감 -->
+        <Setter Property="Focusable" Value="False"/>
         <Setter Property="Template">
             <Setter.Value>
                 <ControlTemplate TargetType="ListBoxItem">
