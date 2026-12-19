@@ -12,10 +12,15 @@ public static class RuntimeExecutableValidator
 {
     private sealed record CacheEntry(long Length, DateTime LastWriteUtc, bool Usable);
 
+    private enum Probe { Usable, Unusable, TimedOut }
+
+    // 내려받은 직후나 부팅 직후 큰 실행 파일의 첫 실행은 바이러스 검사로 수 초 걸릴 수 있다.
+    private const int DefaultTimeoutMs = 15000;
+
     private static readonly ConcurrentDictionary<string, CacheEntry> Cache =
         new(StringComparer.OrdinalIgnoreCase);
 
-    public static bool IsUsable(string path, string versionArgument, int timeoutMs = 3000)
+    public static bool IsUsable(string path, string versionArgument, int timeoutMs = DefaultTimeoutMs)
     {
         if (!HasPlausiblePortableExecutableHeader(path, out var info)) return false;
 
@@ -24,9 +29,11 @@ public static class RuntimeExecutableValidator
             cached.Length == info.Length && cached.LastWriteUtc == info.LastWriteTimeUtc)
             return cached.Usable;
 
-        var usable = TryRunVersion(fullPath, versionArgument, timeoutMs);
-        Cache[fullPath] = new CacheEntry(info.Length, info.LastWriteTimeUtc, usable);
-        return usable;
+        var probe = TryRunVersion(fullPath, versionArgument, timeoutMs);
+        // 시간 초과는 파일 상태를 말해 주지 않는다. 기억하면 이번 실행 내내 runtime이 막힌다.
+        if (probe != Probe.TimedOut)
+            Cache[fullPath] = new CacheEntry(info.Length, info.LastWriteTimeUtc, probe == Probe.Usable);
+        return probe == Probe.Usable;
     }
 
     public static bool HasPlausiblePortableExecutableHeader(string path)
@@ -55,7 +62,7 @@ public static class RuntimeExecutableValidator
         }
     }
 
-    private static bool TryRunVersion(string path, string versionArgument, int timeoutMs)
+    private static Probe TryRunVersion(string path, string versionArgument, int timeoutMs)
     {
         try
         {
@@ -70,21 +77,21 @@ public static class RuntimeExecutableValidator
             psi.ArgumentList.Add(versionArgument);
 
             using var process = Process.Start(psi);
-            if (process is null) return false;
+            if (process is null) return Probe.Unusable;
             var stdout = process.StandardOutput.ReadToEndAsync();
             var stderr = process.StandardError.ReadToEndAsync();
             if (!process.WaitForExit(timeoutMs))
             {
                 TryKillAndWait(process);
-                return false;
+                return Probe.TimedOut;
             }
 
             Task.WaitAll(new Task[] { stdout, stderr }, Math.Min(1000, timeoutMs));
-            return process.ExitCode == 0;
+            return process.ExitCode == 0 ? Probe.Usable : Probe.Unusable;
         }
         catch
         {
-            return false;
+            return Probe.Unusable;
         }
     }
 

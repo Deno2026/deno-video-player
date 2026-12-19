@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.IO;
 using System.IO.Pipes;
 using System.Text;
@@ -12,14 +13,32 @@ namespace DenoVideoPlayer.Services;
 /// </summary>
 internal sealed class SingleInstance : IDisposable
 {
-    private const string MutexName = @"Local\DenoVideoPlayer.SingleInstance.Mutex";
-    private static readonly string PipeName =
+    private const string DefaultMutexName = @"Local\DenoVideoPlayer.SingleInstance.Mutex";
+    private static readonly string DefaultPipeName =
         $"DenoVideoPlayer.SingleInstance.Pipe.Session{GetCurrentSessionId()}";
 
+    private const int ConnectTimeoutMs = 1000;
+    private static readonly TimeSpan HandOffWindow = TimeSpan.FromSeconds(4);
+    private static readonly TimeSpan ClaimRetryDelay = TimeSpan.FromMilliseconds(100);
+    private static readonly TimeSpan PipeCreateRetryDelay = TimeSpan.FromMilliseconds(250);
+
+    private readonly string _mutexName;
+    private readonly string _pipeName;
     private Mutex? _mutex;
     private bool _ownsMutex;
     private CancellationTokenSource? _cts;
     private Task? _serverLoop;
+    private int _pipeCreateAttempts;
+
+    public SingleInstance() : this(DefaultMutexName, DefaultPipeName) { }
+
+    internal SingleInstance(string mutexName, string pipeName)
+    {
+        _mutexName = mutexName;
+        _pipeName = pipeName;
+    }
+
+    internal int PipeCreateAttempts => Volatile.Read(ref _pipeCreateAttempts);
 
     /// <summary>
     /// 다른 인스턴스가 보낸 인자를 받는다. UI 스레드 마샬링은 호출자 책임.
@@ -53,28 +72,47 @@ internal sealed class SingleInstance : IDisposable
         catch { return 0; }
     }
 
-    /// <returns>true면 우리가 첫 인스턴스(서버 시작 OK). false면 인자 전달 후 종료해야 함.</returns>
+    /// <returns>
+    /// true면 우리가 첫 인스턴스(서버 시작 OK). false면 인자를 전달했으므로 종료해야 함.
+    /// 기존 인스턴스가 종료 중이거나 응답하지 않으면 그 인스턴스가 소유권을 놓을 때까지 기다렸다가
+    /// 직접 소유한다. 그래야 이번 실행의 파일을 잃지 않는다.
+    /// </returns>
     public bool TryClaim(string[] args)
     {
-        _mutex = new Mutex(initiallyOwned: false, MutexName, out var createdNew);
+        _mutex = new Mutex(initiallyOwned: false, _mutexName);
+        var elapsed = Stopwatch.StartNew();
+        while (!TryAcquire(TimeSpan.Zero))
+        {
+            if (TrySendArgs(args)) return false;
+            if (elapsed.Elapsed >= HandOffWindow) return false;
+            if (TryAcquire(ClaimRetryDelay)) break;
+        }
+
+        _ownsMutex = true;
+        StartServer();
+        return true;
+    }
+
+    private bool TryAcquire(TimeSpan timeout)
+    {
         try
         {
-            _ownsMutex = _mutex.WaitOne(TimeSpan.Zero, false);
+            return _mutex!.WaitOne(timeout, false);
         }
         catch (AbandonedMutexException)
         {
-            _ownsMutex = true; // 이전 인스턴스가 비정상 종료했음
+            return true; // 이전 인스턴스가 비정상 종료했음
         }
+    }
 
-        if (!_ownsMutex)
-        {
-            // 우리는 두 번째 인스턴스 — 첫 인스턴스에 인자 전달
-            try { SendArgs(args); } catch { /* 첫 인스턴스가 응답 없어도 그냥 종료 */ }
-            return false;
-        }
-
-        StartServer();
-        return true;
+    /// <summary>
+    /// 창을 닫기 시작하는 시점에 호출한다. 이후 들어오는 실행이 죽어가는 인스턴스에 인자를 맡기지 않고
+    /// 직접 첫 인스턴스가 되도록 서버를 멈추고 소유권을 놓는다. 소유권을 얻은 스레드에서 호출해야 한다.
+    /// </summary>
+    public void BeginShutdown()
+    {
+        StopServer();
+        ReleaseOwnership();
     }
 
     private void StartServer()
@@ -90,8 +128,9 @@ internal sealed class SingleInstance : IDisposable
             NamedPipeServerStream? server = null;
             try
             {
+                Interlocked.Increment(ref _pipeCreateAttempts);
                 server = new NamedPipeServerStream(
-                    PipeName, PipeDirection.In, 1,
+                    _pipeName, PipeDirection.In, 1,
                     PipeTransmissionMode.Byte,
                     PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly);
                 await server.WaitForConnectionAsync(ct).ConfigureAwait(false);
@@ -115,7 +154,12 @@ internal sealed class SingleInstance : IDisposable
                 }
             }
             catch (OperationCanceledException) { break; }
-            catch { /* 다음 client 대기 */ }
+            catch
+            {
+                // 이전 인스턴스가 아직 pipe를 쥐고 있으면 생성이 계속 실패한다.
+                try { await Task.Delay(PipeCreateRetryDelay, ct).ConfigureAwait(false); }
+                catch (OperationCanceledException) { break; }
+            }
             finally
             {
                 try { server?.Dispose(); } catch { }
@@ -123,23 +167,40 @@ internal sealed class SingleInstance : IDisposable
         }
     }
 
-    private static void SendArgs(string[] args)
+    private bool TrySendArgs(string[] args)
     {
-        using var client = new NamedPipeClientStream(
-            ".", PipeName, PipeDirection.Out, PipeOptions.CurrentUserOnly);
-        client.Connect(2000);
-        using var writer = new StreamWriter(client, new UTF8Encoding(false)) { AutoFlush = true, NewLine = "\n" };
-        writer.WriteLine(JsonSerializer.Serialize(args));
+        try
+        {
+            using var client = new NamedPipeClientStream(
+                ".", _pipeName, PipeDirection.Out, PipeOptions.CurrentUserOnly);
+            client.Connect(ConnectTimeoutMs);
+            using var writer = new StreamWriter(client, new UTF8Encoding(false)) { AutoFlush = true, NewLine = "\n" };
+            writer.WriteLine(JsonSerializer.Serialize(args));
+            return true;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    private void StopServer()
+    {
+        try { _cts?.Cancel(); } catch { }
+        try { _serverLoop?.Wait(500); } catch { }
+    }
+
+    private void ReleaseOwnership()
+    {
+        if (!_ownsMutex) return;
+        _ownsMutex = false;
+        try { _mutex?.ReleaseMutex(); } catch { }
     }
 
     public void Dispose()
     {
-        try { _cts?.Cancel(); } catch { }
-        try { _serverLoop?.Wait(500); } catch { }
-        if (_ownsMutex)
-        {
-            try { _mutex?.ReleaseMutex(); } catch { }
-        }
+        StopServer();
+        ReleaseOwnership();
         _mutex?.Dispose();
         _mutex = null;
     }

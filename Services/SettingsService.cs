@@ -4,15 +4,19 @@ using DenoVideoPlayer.Models;
 
 namespace DenoVideoPlayer.Services;
 
-/// <summary>%APPDATA%\DenoVideoPlayer\settings.json. 손상 파일은 보존하고 기본값으로 복구한다.</summary>
+/// <summary>
+/// %APPDATA%\DenoVideoPlayer\settings.json. 손상(JSON 형식 오류) 파일은 보존하고 기본값으로 복구한다.
+/// 읽기만 실패한 파일(다른 프로세스의 잠금 등)은 손상으로 보지 않고, 덮어쓰지 않는다.
+/// </summary>
 public sealed class SettingsService
 {
-    private static readonly string Dir =
-        Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "DenoVideoPlayer");
-    private static readonly string FilePath = Path.Combine(Dir, "settings.json");
-    private static readonly string LegacyDir =
-        Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "DenoPlayer");
-    private static readonly string LegacyFilePath = Path.Combine(LegacyDir, "settings.json");
+    // 다른 인스턴스의 저장(File.Replace)이나 검사기가 파일을 잠깐 잡고 있을 수 있다.
+    private const int ReadAttempts = 5;
+    private static readonly TimeSpan ReadRetryDelay = TimeSpan.FromMilliseconds(100);
+
+    // 시작 시 읽는 인스턴스와 저장하는 인스턴스가 다르므로 프로세스 전체가 공유한다.
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, byte> UnreadableFiles =
+        new(StringComparer.OrdinalIgnoreCase);
 
     private static readonly JsonSerializerOptions JsonOpts = new()
     {
@@ -20,15 +24,39 @@ public sealed class SettingsService
         PropertyNamingPolicy = JsonNamingPolicy.CamelCase
     };
 
+    private readonly string Dir;
+    private readonly string FilePath;
+    private readonly string? LegacyFilePath;
+
+    public SettingsService()
+        : this(
+            Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "DenoVideoPlayer"),
+            Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "DenoPlayer", "settings.json"))
+    {
+    }
+
+    internal SettingsService(string directory, string? legacyFilePath = null)
+    {
+        Dir = directory;
+        FilePath = Path.Combine(directory, "settings.json");
+        LegacyFilePath = legacyFilePath;
+    }
+
     public AppSettings Load()
     {
         try
         {
             MigrateLegacySettings();
             if (!File.Exists(FilePath)) return AppSettings.Defaults();
-            using var fs = File.OpenRead(FilePath);
-            var s = JsonSerializer.Deserialize<AppSettings>(fs, JsonOpts);
+            var s = ReadSettingsWithRetry();
             return (s ?? AppSettings.Defaults()).Normalize();
+        }
+        catch (Exception ex) when (IsReadFailure(ex))
+        {
+            // 파일은 멀쩡할 수 있고 읽기만 실패했다. 이번 실행은 기본값으로 시작하므로 저장하면 실제 설정을 덮어쓴다.
+            UnreadableFiles[FilePath] = 0;
+            AppLog.Error("Settings could not be read; using defaults and leaving the file unchanged.", ex);
+            return AppSettings.Defaults();
         }
         catch (Exception ex)
         {
@@ -38,10 +66,36 @@ public sealed class SettingsService
         }
     }
 
+    private static bool IsReadFailure(Exception ex)
+        => ex is (IOException or UnauthorizedAccessException)
+            and not (FileNotFoundException or DirectoryNotFoundException);
+
+    private AppSettings? ReadSettingsWithRetry()
+    {
+        for (var attempt = 1; ; attempt++)
+        {
+            try
+            {
+                using var fs = new FileStream(FilePath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+                return JsonSerializer.Deserialize<AppSettings>(fs, JsonOpts);
+            }
+            catch (Exception ex) when (IsReadFailure(ex) && attempt < ReadAttempts)
+            {
+                Thread.Sleep(ReadRetryDelay);
+            }
+        }
+    }
+
     public bool TrySave(AppSettings settings, out string? error)
     {
         var tmp = FilePath + ".tmp";
         error = null;
+        if (UnreadableFiles.ContainsKey(FilePath))
+        {
+            error = "Settings file could not be read at startup; it was left unchanged.";
+            AppLog.Warn($"Settings save skipped: {error}");
+            return false;
+        }
         try
         {
             settings.Normalize();
@@ -69,11 +123,11 @@ public sealed class SettingsService
         }
     }
 
-    private static void MigrateLegacySettings()
+    private void MigrateLegacySettings()
     {
         try
         {
-            if (File.Exists(FilePath) || !File.Exists(LegacyFilePath)) return;
+            if (LegacyFilePath is null || File.Exists(FilePath) || !File.Exists(LegacyFilePath)) return;
             Directory.CreateDirectory(Dir);
             File.Copy(LegacyFilePath, FilePath, overwrite: false);
         }
@@ -83,7 +137,7 @@ public sealed class SettingsService
         }
     }
 
-    private static void PreserveCorruptSettings()
+    private void PreserveCorruptSettings()
     {
         try
         {

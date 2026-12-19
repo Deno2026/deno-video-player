@@ -3,7 +3,10 @@ using System.Threading.Channels;
 
 namespace DenoVideoPlayer.Services;
 
-/// <summary>Bounded best-effort routine logging. Critical diagnostics retain a synchronous path.</summary>
+/// <summary>
+/// Bounded best-effort routine logging. Critical lines and lines written after completion go
+/// straight to the sink, but only after every earlier queued line, so the log keeps event order.
+/// </summary>
 public sealed class BufferedLogWriter
 {
     private readonly Channel<string> _queue;
@@ -14,6 +17,8 @@ public sealed class BufferedLogWriter
     private long _accepted;
     private long _completed;
     private long _dropped;
+    private long _reportedDrops;
+    private volatile bool _closed;
 
     public long DroppedCount => Interlocked.Read(ref _dropped);
 
@@ -22,7 +27,7 @@ public sealed class BufferedLogWriter
         _sink = sink;
         _queue = Channel.CreateBounded<string>(new BoundedChannelOptions(capacity)
         {
-            SingleReader = true,
+            SingleReader = false,
             FullMode = BoundedChannelFullMode.Wait,
             AllowSynchronousContinuations = false
         });
@@ -31,36 +36,57 @@ public sealed class BufferedLogWriter
 
     public void Write(string line, bool critical = false)
     {
-        if (critical)
+        // Error storms and shutdown-time lines must not be discarded to keep the UI fast.
+        if (critical || _closed)
         {
-            // Error storms must not silently discard diagnostics to keep the UI fast.
-            WriteToSink(line);
+            WriteInOrder(line);
             return;
         }
         if (_queue.Writer.TryWrite(line)) Interlocked.Increment(ref _accepted);
+        else if (_closed) WriteInOrder(line);
         else Interlocked.Increment(ref _dropped);
     }
 
     private async Task DrainAsync()
     {
-        long reportedDrops = 0;
-        await foreach (var line in _queue.Reader.ReadAllAsync().ConfigureAwait(false))
+        while (await _queue.Reader.WaitToReadAsync().ConfigureAwait(false))
         {
-            WriteToSink(line);
-            var dropped = DroppedCount;
-            if (dropped != reportedDrops)
-            {
-                WriteToSink($"[{DateTime.Now:yyyy-MM-dd HH:mm:ss.fff}] Warn  Routine log queue full; skipped {dropped - reportedDrops} lines.\n");
-                reportedDrops = dropped;
-            }
-            Interlocked.Increment(ref _completed);
-            _progress.Set();
+            lock (_sinkSync) DrainQueuedLocked();
         }
     }
 
-    private void WriteToSink(string line)
+    private void WriteInOrder(string line)
     {
-        try { lock (_sinkSync) _sink(line); }
+        lock (_sinkSync)
+        {
+            DrainQueuedLocked();
+            WriteToSinkLocked(line);
+        }
+    }
+
+    // Lines leave the queue only under _sinkSync and reach the sink before it is released.
+    private void DrainQueuedLocked()
+    {
+        var wrote = false;
+        while (_queue.Reader.TryRead(out var queued))
+        {
+            WriteToSinkLocked(queued);
+            Interlocked.Increment(ref _completed);
+            wrote = true;
+        }
+
+        var dropped = DroppedCount;
+        if (dropped != _reportedDrops)
+        {
+            WriteToSinkLocked($"[{DateTime.Now:yyyy-MM-dd HH:mm:ss.fff}] Warn  Routine log queue full; skipped {dropped - _reportedDrops} lines.\n");
+            _reportedDrops = dropped;
+        }
+        if (wrote) _progress.Set();
+    }
+
+    private void WriteToSinkLocked(string line)
+    {
+        try { _sink(line); }
         catch { /* Logging must never fail playback or shutdown. */ }
     }
 
@@ -79,6 +105,7 @@ public sealed class BufferedLogWriter
 
     public bool CompleteAndWait(int timeoutMs = 750)
     {
+        _closed = true;
         _queue.Writer.TryComplete();
         try { return _worker.Wait(timeoutMs); }
         catch { return false; }

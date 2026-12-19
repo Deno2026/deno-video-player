@@ -105,7 +105,7 @@ function Test-MpvExecutable([string]$Path) {
         if (-not $process.Start()) { return $false }
         $stdout = $process.StandardOutput.ReadToEndAsync()
         $stderr = $process.StandardError.ReadToEndAsync()
-        if (-not $process.WaitForExit(5000)) {
+        if (-not $process.WaitForExit(15000)) {
             try { $process.Kill() } catch {}
             return $false
         }
@@ -128,12 +128,44 @@ if ($SkipIfExists -and (Test-Path $existingMpv)) {
     Write-Warning "Existing mpv.exe failed validation. Downloading a clean replacement."
 }
 
+function Get-LatestReleaseAssetFromWeb([string]$Owner, [string]$Repo, [string]$Match, $Headers) {
+    # github.com release pages are not covered by the unauthenticated REST API quota (60/hour per IP).
+    $latest = Invoke-WebRequest -UseBasicParsing -Method Head -Headers $Headers -Uri "https://github.com/$Owner/$Repo/releases/latest"
+    $finalUri = $latest.BaseResponse.ResponseUri
+    if (-not $finalUri) { $finalUri = $latest.BaseResponse.RequestMessage.RequestUri }
+    $tagPage = [regex]::Match($finalUri.AbsoluteUri, '^(?<repo>https://github\.com/[^/]+/[^/]+)/releases/tag/(?<tag>[^/?#]+)')
+    if (-not $tagPage.Success) { throw "Unexpected latest release address: $($finalUri.AbsoluteUri)" }
+    $html = [string](Invoke-WebRequest -UseBasicParsing -Headers $Headers -Uri "$($tagPage.Groups['repo'].Value)/releases/expanded_assets/$($tagPage.Groups['tag'].Value)").Content
+
+    foreach ($link in [regex]::Matches($html, 'href="(?<path>/[^"]+/releases/download/[^"/]+/(?<name>[^"/]+))"')) {
+        $name = [Uri]::UnescapeDataString($link.Groups['name'].Value)
+        if ($name -notmatch $Match) { continue }
+        $digestPattern = 'digest for ' + [regex]::Escape($name) + '"[^>]*?value="(?<digest>sha256:[0-9a-fA-F]{64})"'
+        $digest = [regex]::Match($html, $digestPattern)
+        if (-not $digest.Success) { throw "The release page lists no SHA-256 digest for $name." }
+        return [pscustomobject]@{
+            name = $name
+            browser_download_url = 'https://github.com' + $link.Groups['path'].Value
+            digest = $digest.Groups['digest'].Value
+        }
+    }
+    return $null
+}
+
+function Get-LatestReleaseAsset([string]$Owner, [string]$Repo, [string]$Match, $Headers) {
+    try {
+        return Get-LatestReleaseAssetFromWeb $Owner $Repo $Match $Headers
+    } catch {
+        Write-Warning "Release page lookup failed ($($_.Exception.Message)); trying the GitHub API."
+    }
+    $rel = Invoke-RestMethod -Headers $Headers -Uri "https://api.github.com/repos/$Owner/$Repo/releases/latest"
+    return $rel.assets | Where-Object { $_.name -match $Match } | Select-Object -First 1
+}
+
 Write-Host ">>> Resolving latest mpv release from $Owner/$Repo ..." -ForegroundColor Cyan
 $headers = @{ "User-Agent" = "DenoVideoPlayer-mpv-fetch" }
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
-$rel = Invoke-RestMethod -Headers $headers -Uri "https://api.github.com/repos/$Owner/$Repo/releases/latest"
-
-$asset = $rel.assets | Where-Object { $_.name -match $Match } | Select-Object -First 1
+$asset = Get-LatestReleaseAsset $Owner $Repo $Match $headers
 if (-not $asset) {
     Write-Error "No matching asset (pattern: $Match). Grab mpv manually from https://mpv.io/installation/ and place mpv.exe under $Dest"
     exit 1

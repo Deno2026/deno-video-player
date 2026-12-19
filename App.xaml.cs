@@ -49,12 +49,40 @@ public partial class App : Application
 
         // 시작 설정은 언어 적용과 MainViewModel이 함께 사용한다. 같은 JSON을 첫 화면 전에
         // 두 번 동기 읽지 않도록 한 번 읽은 인스턴스를 그대로 넘긴다.
-        _win = new MainWindow(startupSettings);
-        MainWindow = _win;
-        _win.Show();
+        try
+        {
+            _win = new MainWindow(startupSettings);
+            MainWindow = _win;
+            _win.Show();
+        }
+        catch (Exception ex)
+        {
+            // 창 없이 살아남은 프로세스는 single-instance 소유권을 쥔 채 이후 모든 실행을 삼킨다.
+            AppLog.Error("MainWindow startup failed", ex);
+            AppLog.Flush();
+            _win = null;
+            MessageBox.Show(LocalizationService.F("UiError", ex.Message), "Deno Video Player",
+                MessageBoxButton.OK, MessageBoxImage.Error);
+            Shutdown(1);
+            return;
+        }
+
+        // 소유권은 창 상태 저장(MainWindow.Closing)이 끝난 뒤 놓는다. 그 사이 새 실행이 인자를 맡기면 사라진다.
+        _win.Closing += (_, _) => _single?.BeginShutdown();
+
+        var viewModel = _win.DataContext as ViewModels.MainViewModel;
+        if (viewModel is not null)
+        {
+            // 업데이트 적용은 창을 정상적으로 닫는 경로(설정 저장, mpv 정리)를 거쳐 끝낸다.
+            viewModel.CloseForUpdateRequested += () =>
+            {
+                AppLog.Info("update scheduled: closing window normally");
+                _win?.Close();
+            };
+        }
 
         _updateCts = new CancellationTokenSource();
-        StartUpdateLoop(_win.DataContext as ViewModels.MainViewModel, _updateCts.Token);
+        StartUpdateLoop(viewModel, _updateCts.Token);
 
         _single.ArgsReceived += args =>
         {
@@ -90,25 +118,18 @@ public partial class App : Application
         {
             try
             {
-                await Task.Delay(TimeSpan.FromSeconds(3), ct).ConfigureAwait(false);
-                while (!ct.IsCancellationRequested)
-                {
+                await UpdateCheckLoop.RunAsync(
+                    UpdateCheckState.Default,
                     // 확인 전에는 update package를 내려받지 않는다. 사용자가 prompt에서
                     // 동의한 뒤 ApplyAsync가 다운로드와 적용을 진행한다.
-                    var result = await UpdaterService.CheckAndPrepareAsync(
-                        ct,
-                        autoDownload: false).ConfigureAwait(false);
-                    if (result.Available && result.NewVersion is not null)
-                    {
-                        vm.SetPendingUpdate(
-                            result.NewVersion,
-                            result.Info,
-                            result.ReadyToApply,
-                            result.Portable);
-                    }
-
-                    await Task.Delay(TimeSpan.FromHours(6), ct).ConfigureAwait(false);
-                }
+                    token => UpdaterService.CheckAndPrepareAsync(token, autoDownload: false),
+                    result => vm.SetPendingUpdate(
+                        result.NewVersion!,
+                        result.Info,
+                        result.ReadyToApply,
+                        result.Portable),
+                    TimeSpan.FromSeconds(3),
+                    ct).ConfigureAwait(false);
             }
             catch (OperationCanceledException)
             {

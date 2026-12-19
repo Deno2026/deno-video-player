@@ -1,5 +1,4 @@
 using System.IO;
-using System.Text;
 
 namespace DenoVideoPlayer.Services;
 
@@ -13,13 +12,14 @@ public static class AppLog
     public enum Level { Debug, Info, Warn, Error }
 
     public static bool DebugEnabled { get; set; } = false;
-    public static long MaxBytes { get; set; } = 1 * 1024 * 1024;   // 1 MB
-    public static int  RotateKeep { get; set; } = 1;               // log.txt, log.txt.1
+    public static long MaxBytes { get => Sink.MaxBytes; set => Sink.MaxBytes = value; }   // 기본 1 MB
+    public static int RotateKeep { get => Sink.RotateKeep; set => Sink.RotateKeep = value; } // log.txt, log.txt.1
 
     private static readonly object Sync = new();
     private static readonly string Dir =
         System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "DenoVideoPlayer");
     private static readonly string FilePath = System.IO.Path.Combine(Dir, "log.txt");
+    private static readonly LogFileSink Sink = new(FilePath, @"Local\DenoVideoPlayer.Log.Mutex");
     private static bool _started;
     private static BufferedLogWriter? _writer;
 
@@ -32,7 +32,7 @@ public static class AppLog
         {
             if (_writer is null)
             {
-                _writer = new BufferedLogWriter(AppendLine);
+                _writer = new BufferedLogWriter(Sink.Append);
                 AppDomain.CurrentDomain.ProcessExit += (_, _) => Shutdown();
             }
         }
@@ -59,42 +59,4 @@ public static class AppLog
         _writer?.Write(line, critical: lv is Level.Warn or Level.Error);
     }
 
-    private static void AppendLine(string line)
-    {
-        try
-        {
-            lock (Sync)
-            {
-                RotateIfNeeded();
-                File.AppendAllText(FilePath, line, new UTF8Encoding(false));
-            }
-        }
-        catch
-        {
-            // 로깅 실패가 앱을 죽이면 안 됨
-        }
-    }
-
-    private static void RotateIfNeeded()
-    {
-        try
-        {
-            if (!File.Exists(FilePath)) return;
-            var fi = new FileInfo(FilePath);
-            if (fi.Length < MaxBytes) return;
-
-            // 가장 오래된 백업 정리 후 시프트
-            for (var i = RotateKeep; i >= 1; i--)
-            {
-                var src = i == 1 ? FilePath : FilePath + "." + (i - 1);
-                var dst = FilePath + "." + i;
-                if (File.Exists(dst)) File.Delete(dst);
-                if (File.Exists(src)) File.Move(src, dst);
-            }
-        }
-        catch
-        {
-            // 회전 실패 시 그냥 진행
-        }
-    }
 }

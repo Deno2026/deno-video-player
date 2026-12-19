@@ -982,7 +982,7 @@ public partial class MainWindow : Window
             if (accepted)
                 await _vm.ApplyPendingUpdateAsync().ConfigureAwait(true);
             else
-                _vm.DismissPendingUpdateForCurrentRun();
+                _vm.DismissPendingUpdate();
         }
         catch (Exception ex)
         {

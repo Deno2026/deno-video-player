@@ -47,26 +47,7 @@ public static class TrimService
         foreach (var c in candidates)
             if (RuntimeExecutableValidator.IsUsable(c, "-version")) return c;
 
-        // PATH
-        try
-        {
-            var pathEnv = Environment.GetEnvironmentVariable("PATH");
-            if (pathEnv is not null)
-            {
-                foreach (var dir in pathEnv.Split(Path.PathSeparator))
-                {
-                    try
-                    {
-                        var full = Path.Combine(dir, "ffmpeg.exe");
-                        if (RuntimeExecutableValidator.IsUsable(full, "-version")) return full;
-                    }
-                    catch { /* invalid PATH entry */ }
-                }
-            }
-        }
-        catch { /* env read fail */ }
-
-        return null;
+        return FindOnPath("ffmpeg.exe", Environment.GetEnvironmentVariable("PATH"));
     }
 
     public static string? FindFfprobe()
@@ -80,20 +61,33 @@ public static class TrimService
         foreach (var candidate in candidates)
             if (RuntimeExecutableValidator.IsUsable(candidate, "-version")) return candidate;
 
-        try
+        return FindOnPath("ffprobe.exe", Environment.GetEnvironmentVariable("PATH"));
+    }
+
+    internal static string? FindOnPath(
+        string fileName,
+        string? pathEnvironment,
+        Func<string, bool>? isUsable = null)
+    {
+        isUsable ??= candidate => RuntimeExecutableValidator.IsUsable(candidate, "-version");
+        foreach (var directory in PathSearchDirectories(pathEnvironment))
         {
-            foreach (var dir in (Environment.GetEnvironmentVariable("PATH") ?? "").Split(Path.PathSeparator))
-            {
-                try
-                {
-                    var full = Path.Combine(dir, "ffprobe.exe");
-                    if (RuntimeExecutableValidator.IsUsable(full, "-version")) return full;
-                }
-                catch { }
-            }
+            var full = Path.Combine(directory, fileName);
+            if (isUsable(full)) return full;
         }
-        catch { }
         return null;
+    }
+
+    // 비었거나 상대 경로인 PATH 항목은 현재 폴더(탐색기로 열면 미디어가 있는 폴더)에서 실행 파일을 찾게 된다.
+    internal static IEnumerable<string> PathSearchDirectories(string? pathEnvironment)
+    {
+        if (string.IsNullOrEmpty(pathEnvironment)) yield break;
+        foreach (var entry in pathEnvironment.Split(Path.PathSeparator))
+        {
+            var directory = entry.Trim().Trim('"');
+            if (directory.Length > 0 && Path.IsPathFullyQualified(directory) && Directory.Exists(directory))
+                yield return directory;
+        }
     }
 
     public sealed record TrimResult(bool Success, string? OutputPath, string? Error);

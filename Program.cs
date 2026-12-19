@@ -10,7 +10,9 @@ public static class Program
     {
         try
         {
-            VelopackApp.Build().Run();
+            VelopackApp.Build()
+                .OnBeforeUninstallFastCallback(_ => Services.FileAssociationService.UnregisterApplication())
+                .Run();
         }
         catch (Exception ex)
         {

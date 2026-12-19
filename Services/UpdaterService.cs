@@ -11,7 +11,15 @@ public sealed record UpdateCheckResult(
     string? NewVersion,
     UpdateInfo? Info,
     bool ReadyToApply,
-    bool Portable);
+    bool Portable,
+    bool Failed = false);
+
+public enum UpdateApplyResult
+{
+    Failed,
+    ReleasePageOpened,
+    RestartScheduled
+}
 
 /// <summary>
 /// GitHub Releases + Velopack 기반 업데이트.
@@ -97,11 +105,15 @@ public static class UpdaterService
         catch (Exception ex)
         {
             AppLog.Warn($"Updater: check failed: {ex.Message}");
-            return new UpdateCheckResult(false, null, null, false, false);
+            return new UpdateCheckResult(false, null, null, false, false, Failed: true);
         }
     }
 
-    public static async Task<bool> ApplyAsync(UpdateInfo? info)
+    /// <summary>
+    /// 설치판은 업데이터를 "이 프로세스가 정상 종료할 때까지 기다렸다가 적용 후 재시작"으로 예약만 한다.
+    /// 호출자가 RestartScheduled를 받으면 창을 정상적으로 닫아 상태 저장과 mpv 정리를 거쳐야 한다.
+    /// </summary>
+    public static async Task<UpdateApplyResult> ApplyAsync(UpdateInfo? info, string[]? restartArgs = null)
     {
         try
         {
@@ -109,47 +121,48 @@ public static class UpdaterService
             if (!mgr.IsInstalled)
             {
                 OpenLatestRelease(url);
-                return true;
+                return UpdateApplyResult.ReleasePageOpened;
             }
 
             var pending = mgr.UpdatePendingRestart;
-            if (pending is not null)
+            if (pending is null)
             {
-                AppLog.Info($"Updater: applying prepared update {pending.Version} + restarting");
-                RuntimeDependencyService.PreserveExistingRuntimeCache();
-                mgr.ApplyUpdatesAndRestart(pending);
-                return true;
+                info ??= await mgr.CheckForUpdatesAsync().ConfigureAwait(false);
+                if (info is null)
+                {
+                    AppLog.Info("Updater: no update to apply");
+                    return UpdateApplyResult.Failed;
+                }
+
+                AppLog.Info($"Updater: downloading {info.TargetFullRelease.Version}...");
+                var lastProgress = -1;
+                await mgr.DownloadUpdatesAsync(info, progress =>
+                {
+                    if (progress / 10 == lastProgress / 10) return;
+                    lastProgress = progress;
+                    AppLog.Info($"Updater: manual download {progress}%");
+                }, CancellationToken.None)
+                    .ConfigureAwait(false);
+
+                pending = mgr.UpdatePendingRestart ?? info.TargetFullRelease;
             }
 
-            info ??= await mgr.CheckForUpdatesAsync().ConfigureAwait(false);
-            if (info is null)
-            {
-                AppLog.Info("Updater: no update to apply");
-                return false;
-            }
-
-            AppLog.Info($"Updater: downloading {info.TargetFullRelease.Version}...");
-            var lastProgress = -1;
-            await mgr.DownloadUpdatesAsync(info, progress =>
-            {
-                if (progress / 10 == lastProgress / 10) return;
-                lastProgress = progress;
-                AppLog.Info($"Updater: manual download {progress}%");
-            }, CancellationToken.None)
-                .ConfigureAwait(false);
-
-            pending = mgr.UpdatePendingRestart ?? info.TargetFullRelease;
-            AppLog.Info($"Updater: applying {pending.Version} + restarting");
+            AppLog.Info($"Updater: applying {pending.Version} after exit, restart args={restartArgs?.Length ?? 0}");
             RuntimeDependencyService.PreserveExistingRuntimeCache();
-            mgr.ApplyUpdatesAndRestart(pending);
-            return true;
+            mgr.WaitExitThenApplyUpdates(pending, silent: false, restart: true, restartArgs);
+            return UpdateApplyResult.RestartScheduled;
         }
         catch (Exception ex)
         {
             AppLog.Error("Updater.ApplyAsync", ex);
-            return false;
+            return UpdateApplyResult.Failed;
         }
     }
+
+    internal static string[]? RestartArguments(string? currentFile)
+        => !string.IsNullOrWhiteSpace(currentFile) && File.Exists(currentFile)
+            ? new[] { currentFile }
+            : null;
 
     private static (string Url, UpdateManager Manager) CreateManager()
     {

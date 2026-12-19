@@ -134,6 +134,85 @@ public static class FileAssociationService
     }
 
     /// <summary>
+    /// 이 앱이 만든 등록만 제거한다. 다른 앱의 값/키, UserChoice, Explorer MRU는 건드리지 않는다.
+    /// </summary>
+    public static void UnregisterApplication()
+    {
+        using var hkcu = Registry.CurrentUser;
+        UnregisterApplicationCore(hkcu);
+        NotifyAssociationChanged();
+    }
+
+    internal static void UnregisterApplicationCore(RegistryKey hkcu)
+    {
+        var ownedProgIds = new[]
+        {
+            VideoProgId, AudioProgId, ImageProgId, CompatibilityProgId, LegacyProgId
+        };
+        var ownedOpenWithNames = ownedProgIds.Concat(new[] { OpenWithProgId, LegacyOpenWithProgId }).ToArray();
+
+        try
+        {
+            using var classes = hkcu.OpenSubKey(@"Software\Classes", writable: false);
+            foreach (var name in classes?.GetSubKeyNames() ?? Array.Empty<string>())
+            {
+                if (!name.StartsWith('.')) continue;
+                try
+                {
+                    using var candidates = hkcu.OpenSubKey($@"Software\Classes\{name}\OpenWithProgids", writable: true);
+                    if (candidates is null) continue;
+                    foreach (var owned in ownedOpenWithNames)
+                        candidates.DeleteValue(owned, throwOnMissingValue: false);
+                }
+                catch (Exception ex) { AppLog.Warn($"Unregister {name} OpenWithProgids failed: {ex.Message}"); }
+            }
+        }
+        catch (Exception ex) { AppLog.Warn($"Unregister extension scan failed: {ex.Message}"); }
+
+        RemoveRegisteredApplication(hkcu, AppName, CapabilitiesKey);
+        RemoveRegisteredApplication(hkcu, LegacyAppName, LegacyCapabilitiesKey);
+
+        foreach (var progId in ownedProgIds) DeleteTree(hkcu, $@"Software\Classes\{progId}");
+        DeleteTree(hkcu, AppKey);
+        DeleteTree(hkcu, LegacyAppKey);
+        DeleteTree(hkcu, CapabilitiesKey);
+        DeleteTree(hkcu, LegacyCapabilitiesKey);
+        DeleteIfEmpty(hkcu, @"Software\DenoVideoPlayer");
+        DeleteIfEmpty(hkcu, @"Software\DenoPlayer");
+    }
+
+    private static void RemoveRegisteredApplication(RegistryKey hkcu, string valueName, string ownedCapabilitiesKey)
+    {
+        try
+        {
+            using var registered = hkcu.OpenSubKey(@"Software\RegisteredApplications", writable: true);
+            if (registered?.GetValue(valueName) is string target &&
+                string.Equals(target, ownedCapabilitiesKey, StringComparison.OrdinalIgnoreCase))
+                registered.DeleteValue(valueName, throwOnMissingValue: false);
+        }
+        catch (Exception ex) { AppLog.Warn($"Unregister RegisteredApplications '{valueName}' failed: {ex.Message}"); }
+    }
+
+    private static void DeleteTree(RegistryKey hkcu, string path)
+    {
+        try { hkcu.DeleteSubKeyTree(path, throwOnMissingSubKey: false); }
+        catch (Exception ex) { AppLog.Warn($"Unregister {path} failed: {ex.Message}"); }
+    }
+
+    private static void DeleteIfEmpty(RegistryKey hkcu, string path)
+    {
+        try
+        {
+            using (var key = hkcu.OpenSubKey(path))
+            {
+                if (key is null || key.SubKeyCount > 0 || key.ValueCount > 0) return;
+            }
+            hkcu.DeleteSubKey(path, throwOnMissingSubKey: false);
+        }
+        catch (Exception ex) { AppLog.Warn($"Unregister {path} failed: {ex.Message}"); }
+    }
+
+    /// <summary>
     /// 선택된 확장자에 대해 ProgID 매핑 + OpenWithProgids 등록.
     /// 비선택된 확장자는 우리 ProgID/AppKey 값을 제거.
     /// </summary>

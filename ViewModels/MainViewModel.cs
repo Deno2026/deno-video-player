@@ -670,8 +670,11 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
     private bool _updatePortable;
     private bool _applyingUpdate;
     private string? _promptedUpdateVersion;
-    private string? _dismissedUpdateVersion;
     private bool _isUpdateAvailable;
+    internal Services.UpdateCheckState UpdateState { get; set; } = Services.UpdateCheckState.Default;
+    internal Func<Velopack.UpdateInfo?, string[]?, Task<Services.UpdateApplyResult>> UpdateApplier { get; set; }
+        = (info, restartArgs) => Services.UpdaterService.ApplyAsync(info, restartArgs);
+    public event Action? CloseForUpdateRequested;
     public bool IsUpdateAvailable
     {
         get => _isUpdateAvailable;
@@ -699,7 +702,7 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
     {
         OnUi(() =>
         {
-            if (string.Equals(_dismissedUpdateVersion, newVersion, StringComparison.OrdinalIgnoreCase))
+            if (UpdateState.IsDismissed(newVersion))
             {
                 IsUpdateAvailable = false;
                 return;
@@ -725,28 +728,39 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
         if (_applyingUpdate) return;
         _applyingUpdate = true;
         ApplyUpdateCommand.RaiseCanExecuteChanged();
+        var restartScheduled = false;
         try
         {
-            var ok = await Services.UpdaterService.ApplyAsync(_pendingUpdate).ConfigureAwait(false);
-            if (!ok)
+            var restartArgs = Services.UpdaterService.RestartArguments(CurrentMedia?.FullPath);
+            var result = await UpdateApplier(_pendingUpdate, restartArgs).ConfigureAwait(false);
+            if (result == Services.UpdateApplyResult.Failed)
                 OnUi(() => Toast?.Invoke(L("UpdateApplyFailed")));
+            else if (result == Services.UpdateApplyResult.RestartScheduled)
+            {
+                restartScheduled = true;
+                OnUi(() => CloseForUpdateRequested?.Invoke());
+            }
         }
         finally
         {
-            OnUi(() =>
-            {
-                _applyingUpdate = false;
-                ApplyUpdateCommand.RaiseCanExecuteChanged();
-            });
+            if (!restartScheduled)
+                OnUi(() =>
+                {
+                    _applyingUpdate = false;
+                    ApplyUpdateCommand.RaiseCanExecuteChanged();
+                });
         }
     }
 
-    public void DismissPendingUpdateForCurrentRun()
+    public void DismissPendingUpdate()
     {
         OnUi(() =>
         {
             if (UpdateNewVersion is { Length: > 0 } version)
-                _dismissedUpdateVersion = version;
+            {
+                UpdateState.Dismiss(version);
+                _promptedUpdateVersion = null;
+            }
             IsUpdateAvailable = false;
         });
     }
