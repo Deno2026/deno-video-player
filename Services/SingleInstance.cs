@@ -106,12 +106,22 @@ internal sealed class SingleInstance : IDisposable
     }
 
     /// <summary>
-    /// 창을 닫기 시작하는 시점에 호출한다. 이후 들어오는 실행이 죽어가는 인스턴스에 인자를 맡기지 않고
-    /// 직접 첫 인스턴스가 되도록 서버를 멈추고 소유권을 놓는다. 소유권을 얻은 스레드에서 호출해야 한다.
+    /// 창을 닫기 시작하는 시점에 호출한다. 이후 들어오는 실행은 죽어가는 창에 인자를 맡기지 않고
+    /// 소유권이 풀릴 때까지 기다렸다가 직접 첫 인스턴스가 된다.
+    /// </summary>
+    public void StopAccepting()
+    {
+        try { _cts?.Cancel(); } catch { }
+        try { _serverLoop?.Wait(500); } catch { }
+    }
+
+    /// <summary>
+    /// 설정 저장 직후 호출한다. 기다리던 실행이 저장된 설정을 읽고 첫 인스턴스가 되도록 소유권을 놓는다.
+    /// 소유권을 얻은 스레드에서 호출해야 한다.
     /// </summary>
     public void BeginShutdown()
     {
-        StopServer();
+        StopAccepting();
         ReleaseOwnership();
     }
 
@@ -184,12 +194,6 @@ internal sealed class SingleInstance : IDisposable
         }
     }
 
-    private void StopServer()
-    {
-        try { _cts?.Cancel(); } catch { }
-        try { _serverLoop?.Wait(500); } catch { }
-    }
-
     private void ReleaseOwnership()
     {
         if (!_ownsMutex) return;
@@ -199,7 +203,7 @@ internal sealed class SingleInstance : IDisposable
 
     public void Dispose()
     {
-        StopServer();
+        StopAccepting();
         ReleaseOwnership();
         _mutex?.Dispose();
         _mutex = null;

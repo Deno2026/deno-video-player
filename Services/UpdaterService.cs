@@ -113,7 +113,7 @@ public static class UpdaterService
     /// 설치판은 업데이터를 "이 프로세스가 정상 종료할 때까지 기다렸다가 적용 후 재시작"으로 예약만 한다.
     /// 호출자가 RestartScheduled를 받으면 창을 정상적으로 닫아 상태 저장과 mpv 정리를 거쳐야 한다.
     /// </summary>
-    public static async Task<UpdateApplyResult> ApplyAsync(UpdateInfo? info, string[]? restartArgs = null)
+    public static async Task<UpdateApplyResult> ApplyAsync(UpdateInfo? info, Func<string[]?>? restartArguments = null)
     {
         try
         {
@@ -147,8 +147,10 @@ public static class UpdaterService
                 pending = mgr.UpdatePendingRestart ?? info.TargetFullRelease;
             }
 
+            await Task.Run(RuntimeDependencyService.PreserveExistingRuntimeCache).ConfigureAwait(false);
+            // 다운로드가 끝난 뒤, 창이 닫히기 직전에 열려 있는 파일을 다시 연다.
+            var restartArgs = restartArguments?.Invoke();
             AppLog.Info($"Updater: applying {pending.Version} after exit, restart args={restartArgs?.Length ?? 0}");
-            RuntimeDependencyService.PreserveExistingRuntimeCache();
             mgr.WaitExitThenApplyUpdates(pending, silent: false, restart: true, restartArgs);
             return UpdateApplyResult.RestartScheduled;
         }

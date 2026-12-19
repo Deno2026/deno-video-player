@@ -672,8 +672,8 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
     private string? _promptedUpdateVersion;
     private bool _isUpdateAvailable;
     internal Services.UpdateCheckState UpdateState { get; set; } = Services.UpdateCheckState.Default;
-    internal Func<Velopack.UpdateInfo?, string[]?, Task<Services.UpdateApplyResult>> UpdateApplier { get; set; }
-        = (info, restartArgs) => Services.UpdaterService.ApplyAsync(info, restartArgs);
+    internal Func<Velopack.UpdateInfo?, Func<string[]?>, Task<Services.UpdateApplyResult>> UpdateApplier { get; set; }
+        = (info, restartArguments) => Services.UpdaterService.ApplyAsync(info, restartArguments);
     public event Action? CloseForUpdateRequested;
     public bool IsUpdateAvailable
     {
@@ -731,8 +731,9 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
         var restartScheduled = false;
         try
         {
-            var restartArgs = Services.UpdaterService.RestartArguments(CurrentMedia?.FullPath);
-            var result = await UpdateApplier(_pendingUpdate, restartArgs).ConfigureAwait(false);
+            var result = await UpdateApplier(
+                _pendingUpdate,
+                () => Services.UpdaterService.RestartArguments(CurrentMedia?.FullPath)).ConfigureAwait(false);
             if (result == Services.UpdateApplyResult.Failed)
                 OnUi(() => Toast?.Invoke(L("UpdateApplyFailed")));
             else if (result == Services.UpdateApplyResult.RestartScheduled)
@@ -1043,14 +1044,15 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
         RaiseTrimExportCommands();
         try
         {
-            if (Services.TrimService.FindFfmpeg() is null)
+            if (await Task.Run(Services.TrimService.FindFfmpeg).ConfigureAwait(true) is null)
             {
                 Toast?.Invoke(L("FfmpegPreparing"));
                 var prepared = await Services.RuntimeDependencyService
                     .EnsureFfmpegAsync(UpdateFfmpegPrepareStatus, _lifetimeCts.Token)
                     .ConfigureAwait(true);
                 if (_lifetimeCts.IsCancellationRequested) return false;
-                if (!prepared.Success || Services.TrimService.FindFfmpeg() is null)
+                if (!prepared.Success ||
+                    await Task.Run(Services.TrimService.FindFfmpeg).ConfigureAwait(true) is null)
                 {
                     Toast?.Invoke(LF("FfmpegPrepareFailed", prepared.Error));
                     return false;

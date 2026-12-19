@@ -9,6 +9,7 @@ public sealed class FileAssociationUnregistrationTests : IDisposable
 {
     private const string TestPrefix = @"Software\DenoVideoPlayer.Tests\FileAssociations\";
     private const string ExePath = @"C:\Users\someone\AppData\Local\DenoVideoPlayer\current\DenoVideoPlayer.exe";
+    private const string PortableExePath = @"D:\Portable Apps\Deno Video Player\DenoVideoPlayer.exe";
     private readonly string _path = TestPrefix + Guid.NewGuid().ToString("N");
     private readonly RegistryKey _root;
 
@@ -41,7 +42,7 @@ public sealed class FileAssociationUnregistrationTests : IDisposable
         var untouched = Snapshot(_root, @"Software\OtherPlayer", @"Software\Classes\OtherPlayer.Audio",
             @"Software\Microsoft", @"Software\DenoVideoPlayer\Unrelated");
 
-        FileAssociationService.UnregisterApplicationCore(_root);
+        FileAssociationService.UnregisterApplicationCore(_root, ExePath);
 
         foreach (var removed in new[]
         {
@@ -74,11 +75,43 @@ public sealed class FileAssociationUnregistrationTests : IDisposable
     }
 
     [Fact]
+    public void UninstallingTheInstalledAppKeepsTheRegistrationOfAPortableCopyRegisteredAfterIt()
+    {
+        FileAssociationService.RegisterApplicationCore(_root, ExePath);
+        FileAssociationService.RegisterApplicationCore(_root, PortableExePath);
+        FileAssociationService.SyncExtensionsCore(
+            _root, new[] { ".mp3", ".mp4" }, new[] { ".mp3", ".mp4", ".png" });
+        var registration = Snapshot(_root, @"Software\Classes", @"Software\DenoVideoPlayer",
+            @"Software\RegisteredApplications");
+
+        FileAssociationService.UnregisterApplicationCore(_root, ExePath);
+
+        Assert.Equal(registration, Snapshot(_root, @"Software\Classes", @"Software\DenoVideoPlayer",
+            @"Software\RegisteredApplications"));
+        using var command = _root.OpenSubKey(@"Software\Classes\DenoVideoPlayer.Video\shell\open\command")!;
+        Assert.Equal($"\"{PortableExePath}\" \"%1\"", command.GetValue(""));
+        using var registered = _root.OpenSubKey(@"Software\RegisteredApplications")!;
+        Assert.Equal(FileAssociationService.CapabilitiesKey, registered.GetValue(FileAssociationService.AppName));
+    }
+
+    [Fact]
+    public void ExecutablePathIsMatchedIgnoringCase()
+    {
+        FileAssociationService.RegisterApplicationCore(_root, ExePath);
+
+        FileAssociationService.UnregisterApplicationCore(_root, ExePath.ToUpperInvariant());
+
+        Assert.Null(_root.OpenSubKey(@"Software\Classes\DenoVideoPlayer.Video"));
+        Assert.Null(_root.OpenSubKey(@"Software\Classes\Applications\DenoVideoPlayer.exe"));
+        Assert.Null(_root.OpenSubKey(@"Software\DenoVideoPlayer"));
+    }
+
+    [Fact]
     public void EmptyApplicationKeyIsRemovedAfterItsCapabilities()
     {
         FileAssociationService.RegisterApplicationCore(_root, ExePath);
 
-        FileAssociationService.UnregisterApplicationCore(_root);
+        FileAssociationService.UnregisterApplicationCore(_root, ExePath);
 
         Assert.Null(_root.OpenSubKey(@"Software\DenoVideoPlayer"));
     }
@@ -89,7 +122,7 @@ public sealed class FileAssociationUnregistrationTests : IDisposable
         using (var registered = _root.CreateSubKey(@"Software\RegisteredApplications", writable: true))
             registered.SetValue(FileAssociationService.AppName, @"Software\SomeoneElse\Capabilities");
 
-        FileAssociationService.UnregisterApplicationCore(_root);
+        FileAssociationService.UnregisterApplicationCore(_root, ExePath);
 
         using var after = _root.OpenSubKey(@"Software\RegisteredApplications")!;
         Assert.Equal(@"Software\SomeoneElse\Capabilities", after.GetValue(FileAssociationService.AppName));
@@ -101,8 +134,8 @@ public sealed class FileAssociationUnregistrationTests : IDisposable
         using (var other = _root.CreateSubKey(@"Software\OtherPlayer", writable: true))
             other.SetValue("kept", "yes");
 
-        FileAssociationService.UnregisterApplicationCore(_root);
-        FileAssociationService.UnregisterApplicationCore(_root);
+        FileAssociationService.UnregisterApplicationCore(_root, ExePath);
+        FileAssociationService.UnregisterApplicationCore(_root, ExePath);
 
         using var after = _root.OpenSubKey(@"Software\OtherPlayer")!;
         Assert.Equal("yes", after.GetValue("kept"));

@@ -4,8 +4,9 @@ using System.Threading.Channels;
 namespace DenoVideoPlayer.Services;
 
 /// <summary>
-/// Bounded best-effort routine logging. Critical lines and lines written after completion go
-/// straight to the sink, but only after every earlier queued line, so the log keeps event order.
+/// Bounded best-effort routine logging. Critical lines share the queue, so the log keeps event order
+/// and the caller never writes the backlog; they wait for room instead of being dropped. Lines written
+/// after completion go straight to the sink, after every earlier queued line.
 /// </summary>
 public sealed class BufferedLogWriter
 {
@@ -36,15 +37,29 @@ public sealed class BufferedLogWriter
 
     public void Write(string line, bool critical = false)
     {
-        // Error storms and shutdown-time lines must not be discarded to keep the UI fast.
-        if (critical || _closed)
+        if (_closed)
         {
             WriteInOrder(line);
             return;
         }
         if (_queue.Writer.TryWrite(line)) Interlocked.Increment(ref _accepted);
         else if (_closed) WriteInOrder(line);
+        else if (critical) WriteWhenRoomFrees(line);
         else Interlocked.Increment(ref _dropped);
+    }
+
+    // Error storms must not be discarded; a full queue holds the caller only until the worker frees a slot.
+    private void WriteWhenRoomFrees(string line)
+    {
+        try
+        {
+            _queue.Writer.WriteAsync(line).AsTask().GetAwaiter().GetResult();
+            Interlocked.Increment(ref _accepted);
+        }
+        catch (ChannelClosedException)
+        {
+            WriteInOrder(line);
+        }
     }
 
     private async Task DrainAsync()

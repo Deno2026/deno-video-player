@@ -133,23 +133,34 @@ public static class FileAssociationService
 
     }
 
+    public static string CurrentExePath => Path.Combine(AppContext.BaseDirectory, "DenoVideoPlayer.exe");
+
     /// <summary>
     /// 이 앱이 만든 등록만 제거한다. 다른 앱의 값/키, UserChoice, Explorer MRU는 건드리지 않는다.
+    /// 공용 키는 포터블 복사본처럼 다른 실행 파일이 덮어썼다면 그대로 둔다.
     /// </summary>
     public static void UnregisterApplication()
     {
         using var hkcu = Registry.CurrentUser;
-        UnregisterApplicationCore(hkcu);
+        UnregisterApplicationCore(hkcu, CurrentExePath);
         NotifyAssociationChanged();
     }
 
-    internal static void UnregisterApplicationCore(RegistryKey hkcu)
+    internal static void UnregisterApplicationCore(RegistryKey hkcu, string exePath)
     {
         var ownedProgIds = new[]
         {
             VideoProgId, AudioProgId, ImageProgId, CompatibilityProgId, LegacyProgId
-        };
-        var ownedOpenWithNames = ownedProgIds.Concat(new[] { OpenWithProgId, LegacyOpenWithProgId }).ToArray();
+        }.Where(progId => IsOwnedBy(hkcu, $@"Software\Classes\{progId}\shell\open\command", "", exePath)).ToArray();
+        var ownsApp = IsOwnedBy(hkcu, $@"{AppKey}\shell\open\command", "", exePath);
+        var ownsLegacyApp = IsOwnedBy(hkcu, $@"{LegacyAppKey}\shell\open\command", "", exePath);
+        var ownsCapabilities = IsOwnedBy(hkcu, CapabilitiesKey, "ApplicationIcon", exePath);
+        var ownsLegacyCapabilities = IsOwnedBy(hkcu, LegacyCapabilitiesKey, "ApplicationIcon", exePath);
+
+        var ownedOpenWithNames = ownedProgIds.AsEnumerable();
+        if (ownsApp) ownedOpenWithNames = ownedOpenWithNames.Append(OpenWithProgId);
+        if (ownsLegacyApp) ownedOpenWithNames = ownedOpenWithNames.Append(LegacyOpenWithProgId);
+        var openWithNames = ownedOpenWithNames.ToArray();
 
         try
         {
@@ -161,7 +172,7 @@ public static class FileAssociationService
                 {
                     using var candidates = hkcu.OpenSubKey($@"Software\Classes\{name}\OpenWithProgids", writable: true);
                     if (candidates is null) continue;
-                    foreach (var owned in ownedOpenWithNames)
+                    foreach (var owned in openWithNames)
                         candidates.DeleteValue(owned, throwOnMissingValue: false);
                 }
                 catch (Exception ex) { AppLog.Warn($"Unregister {name} OpenWithProgids failed: {ex.Message}"); }
@@ -169,16 +180,40 @@ public static class FileAssociationService
         }
         catch (Exception ex) { AppLog.Warn($"Unregister extension scan failed: {ex.Message}"); }
 
-        RemoveRegisteredApplication(hkcu, AppName, CapabilitiesKey);
-        RemoveRegisteredApplication(hkcu, LegacyAppName, LegacyCapabilitiesKey);
+        if (ownsCapabilities) RemoveRegisteredApplication(hkcu, AppName, CapabilitiesKey);
+        if (ownsLegacyCapabilities) RemoveRegisteredApplication(hkcu, LegacyAppName, LegacyCapabilitiesKey);
 
         foreach (var progId in ownedProgIds) DeleteTree(hkcu, $@"Software\Classes\{progId}");
-        DeleteTree(hkcu, AppKey);
-        DeleteTree(hkcu, LegacyAppKey);
-        DeleteTree(hkcu, CapabilitiesKey);
-        DeleteTree(hkcu, LegacyCapabilitiesKey);
+        if (ownsApp) DeleteTree(hkcu, AppKey);
+        if (ownsLegacyApp) DeleteTree(hkcu, LegacyAppKey);
+        if (ownsCapabilities) DeleteTree(hkcu, CapabilitiesKey);
+        if (ownsLegacyCapabilities) DeleteTree(hkcu, LegacyCapabilitiesKey);
         DeleteIfEmpty(hkcu, @"Software\DenoVideoPlayer");
         DeleteIfEmpty(hkcu, @"Software\DenoPlayer");
+    }
+
+    // 값이 다른 실행 파일을 가리키면 그 등록은 건드리지 않는다. 가리키는 값이 없는 키는 이 앱의 잔여물로 본다.
+    private static bool IsOwnedBy(RegistryKey hkcu, string path, string valueName, string exePath)
+    {
+        try
+        {
+            using var key = hkcu.OpenSubKey(path);
+            if (key?.GetValue(valueName) is not string reference) return true;
+
+            var executable = reference.Trim();
+            if (executable.StartsWith('"'))
+            {
+                var end = executable.IndexOf('"', 1);
+                executable = end < 0 ? executable[1..] : executable[1..end];
+            }
+            return string.Equals(
+                Path.GetFullPath(executable), Path.GetFullPath(exePath), StringComparison.OrdinalIgnoreCase);
+        }
+        catch (Exception ex)
+        {
+            AppLog.Warn($"Unregister ownership check of {path} failed: {ex.Message}");
+            return false;
+        }
     }
 
     private static void RemoveRegisteredApplication(RegistryKey hkcu, string valueName, string ownedCapabilitiesKey)

@@ -133,7 +133,7 @@ public static class TrimService
             return new TrimResult(false, null,
                 LocalizationService.T("TrimUnsupportedOutputMode"));
 
-        var ffmpeg = FindFfmpeg();
+        var ffmpeg = await Task.Run(FindFfmpeg).ConfigureAwait(false);
         if (ffmpeg is null)
             return new TrimResult(false, null,
                 LocalizationService.T("FfmpegExecutableMissing"));
@@ -245,7 +245,7 @@ public static class TrimService
     private static async Task<string?> ProbeFirstAudioCodecAsync(
         string inputPath, CancellationToken ct)
     {
-        var ffprobe = FindFfprobe();
+        var ffprobe = await Task.Run(FindFfprobe).ConfigureAwait(false);
         if (ffprobe is null || !File.Exists(inputPath)) return null;
 
         var psi = new ProcessStartInfo

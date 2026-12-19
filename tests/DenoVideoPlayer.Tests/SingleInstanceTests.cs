@@ -103,6 +103,32 @@ public sealed class SingleInstanceTests : IDisposable
     }
 
     [Fact]
+    public async Task LaunchDuringTheClosingIntervalWaitsForTheOwnerInsteadOfHandingItsFileToTheClosingWindow()
+    {
+        var closing = NewOwnerThread();
+        var launching = NewOwnerThread();
+        var oldInstance = NewInstance(closing);
+        var received = new ConcurrentQueue<string[]>();
+        Assert.True(closing.Run(() => oldInstance.TryClaim(Array.Empty<string>())));
+        oldInstance.ArgsReceived += received.Enqueue;
+        closing.Run(() => { oldInstance.StopAccepting(); return 0; });
+
+        var newInstance = NewInstance(launching);
+        var launch = Task.Run(
+            () => launching.Run(() => newInstance.TryClaim(new[] { @"C:\media\clip.mp4" })),
+            TestContext.Current.CancellationToken);
+
+        var finishedEarly = await Task.WhenAny(launch, Task.Delay(500, TestContext.Current.CancellationToken)) == launch;
+        Assert.False(finishedEarly);
+        Assert.Empty(received);
+
+        closing.Run(() => { oldInstance.BeginShutdown(); return 0; });
+
+        Assert.True(await launch.WaitAsync(TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken));
+        Assert.Empty(received);
+    }
+
+    [Fact]
     public void LaunchWaitsForAnUnresponsiveOwnerToLetGoInsteadOfLosingItsFile()
     {
         var unresponsive = NewOwnerThread();

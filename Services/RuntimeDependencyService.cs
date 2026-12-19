@@ -22,10 +22,10 @@ public static class RuntimeDependencyService
     public static Task<EnsureResult> EnsureMpvAsync(CancellationToken ct = default)
         => EnsureMpvAsync(null, ct);
 
-    public static Task<EnsureResult> EnsureMpvAsync(Action<string>? outputLine, CancellationToken ct = default)
+    public static async Task<EnsureResult> EnsureMpvAsync(Action<string>? outputLine, CancellationToken ct = default)
     {
-        PreserveExistingMpvCache();
-        return RunFetcherAsync(
+        await Task.Run(PreserveExistingMpvCache).ConfigureAwait(false);
+        return await RunFetcherAsync(
             "mpv",
             Path.Combine(AppContext.BaseDirectory, "tools", "fetch-mpv.ps1"),
             RuntimePaths.MpvDirectory,
@@ -33,18 +33,18 @@ public static class RuntimeDependencyService
             "--version",
             TimeSpan.FromMinutes(8),
             ct,
-            outputLine);
+            outputLine).ConfigureAwait(false);
     }
 
     public static Task<EnsureResult> EnsureFfmpegAsync(CancellationToken ct = default)
         => EnsureFfmpegAsync(null, ct);
 
-    public static Task<EnsureResult> EnsureFfmpegAsync(
+    public static async Task<EnsureResult> EnsureFfmpegAsync(
         Action<string>? outputLine,
         CancellationToken ct = default)
     {
-        PreserveExistingFfmpegCache();
-        return RunFetcherAsync(
+        await Task.Run(PreserveExistingFfmpegCache).ConfigureAwait(false);
+        return await RunFetcherAsync(
             "ffmpeg",
             Path.Combine(AppContext.BaseDirectory, "tools", "fetch-ffmpeg.ps1"),
             RuntimePaths.FfmpegDirectory,
@@ -52,7 +52,7 @@ public static class RuntimeDependencyService
             "-version",
             TimeSpan.FromMinutes(8),
             ct,
-            outputLine);
+            outputLine).ConfigureAwait(false);
     }
 
     public static void PreserveExistingRuntimeCache()
@@ -67,7 +67,7 @@ public static class RuntimeDependencyService
     public static void PreserveExistingFfmpegCache()
         => PromoteRuntimeDirectory("ffmpeg", "ffmpeg.exe", RuntimePaths.FfmpegDirectory);
 
-    private static async Task<EnsureResult> RunFetcherAsync(
+    internal static async Task<EnsureResult> RunFetcherAsync(
         string name, string scriptPath, string destinationDir,
         string expectedExecutable, string versionArgument,
         TimeSpan timeout, CancellationToken ct,
@@ -94,7 +94,8 @@ public static class RuntimeDependencyService
         psi.ArgumentList.Add(scriptPath);
         psi.ArgumentList.Add("-Dest");
         psi.ArgumentList.Add(destinationDir);
-        if (RuntimeExecutableValidator.IsUsable(expectedExecutable, versionArgument))
+        if (await Task.Run(() => RuntimeExecutableValidator.IsUsable(expectedExecutable, versionArgument))
+                .ConfigureAwait(false))
             psi.ArgumentList.Add("-SkipIfExists");
 
         AppLog.Info($"Runtime prepare: {name} via {scriptPath} -> {destinationDir}");

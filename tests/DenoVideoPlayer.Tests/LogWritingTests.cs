@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.IO;
 using System.Text;
 using DenoVideoPlayer.Services;
@@ -35,6 +36,73 @@ public sealed class LogWritingTests : IDisposable
 
         var expected = Enumerable.Range(0, 40).Select(i => "info" + i).Append("warn").Append("after");
         Assert.Equal(expected, lines);
+    }
+
+    [Fact]
+    public async Task WarningBehindAQueuedBacklogReturnsWithoutWritingTheBacklog()
+    {
+        using var entered = new ManualResetEventSlim();
+        using var release = new ManualResetEventSlim();
+        var lines = new ConcurrentQueue<string>();
+        var writer = new BufferedLogWriter(line =>
+        {
+            entered.Set();
+            release.Wait(10000);
+            lines.Enqueue(line);
+        });
+        try
+        {
+            writer.Write("info0");
+            Assert.True(entered.Wait(2000, TestContext.Current.CancellationToken));
+            for (var i = 1; i <= 20; i++) writer.Write("info" + i);
+
+            var warn = Task.Run(() => writer.Write("warn", critical: true), TestContext.Current.CancellationToken);
+
+            Assert.Same(warn, await Task.WhenAny(warn, Task.Delay(3000, TestContext.Current.CancellationToken)));
+        }
+        finally
+        {
+            release.Set();
+        }
+
+        Assert.True(writer.Flush(5000));
+        Assert.True(writer.CompleteAndWait());
+        Assert.Equal(Enumerable.Range(0, 21).Select(i => "info" + i).Append("warn"), lines);
+    }
+
+    [Fact]
+    public async Task CriticalLineIsKeptWhenTheQueueIsFull()
+    {
+        using var entered = new ManualResetEventSlim();
+        using var release = new ManualResetEventSlim();
+        var lines = new ConcurrentQueue<string>();
+        var writer = new BufferedLogWriter(line =>
+        {
+            entered.Set();
+            release.Wait(10000);
+            lines.Enqueue(line);
+        }, capacity: 2);
+        Task critical;
+        try
+        {
+            writer.Write("first");
+            Assert.True(entered.Wait(2000, TestContext.Current.CancellationToken));
+            writer.Write("routine1");
+            writer.Write("routine2");
+            critical = Task.Run(() => writer.Write("error", critical: true), TestContext.Current.CancellationToken);
+            await Task.Delay(300, TestContext.Current.CancellationToken);
+            Assert.False(critical.IsCompleted);
+        }
+        finally
+        {
+            release.Set();
+        }
+
+        await critical.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
+        Assert.True(writer.Flush(5000));
+        Assert.True(writer.CompleteAndWait());
+        Assert.Equal(new[] { "first", "routine1", "routine2", "error" }, lines);
+        Assert.Equal(0, writer.DroppedCount);
     }
 
     [Fact]

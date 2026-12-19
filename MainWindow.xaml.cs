@@ -604,11 +604,13 @@ public partial class MainWindow : Window
     // ============================================================
     // 닫기
     // ============================================================
+    public event Action? CloseStarted;
     public event Action? CloseStatePersisted;
 
     private void OnWindowClosing(object? sender, System.ComponentModel.CancelEventArgs e)
     {
         _closing = true;
+        CloseStarted?.Invoke();
         if (Application.Current is { } application)
         {
             application.Activated -= OnApplicationActivated;

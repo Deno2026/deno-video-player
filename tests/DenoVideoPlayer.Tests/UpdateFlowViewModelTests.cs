@@ -74,9 +74,9 @@ public sealed class UpdateFlowViewModelTests
 
         string[]? restartArgs = null;
         var closeRequests = 0;
-        vm.UpdateApplier = (_, args) =>
+        vm.UpdateApplier = (_, restartArguments) =>
         {
-            restartArgs = args;
+            restartArgs = restartArguments();
             return Task.FromResult(UpdateApplyResult.RestartScheduled);
         };
         vm.CloseForUpdateRequested += () => closeRequests++;
@@ -88,6 +88,38 @@ public sealed class UpdateFlowViewModelTests
     });
 
     [Fact]
+    public Task RestartReopensTheFileOpenWhenTheUpdateIsReadyNotWhenItWasAccepted() => OnDispatcher(async folder =>
+    {
+        var accepted = Path.Combine(folder, "accepted.mp4");
+        var openedDuringDownload = Path.Combine(folder, "during-download.mp4");
+        File.WriteAllBytes(accepted, []);
+        File.WriteAllBytes(openedDuringDownload, []);
+        using var engine = new MpvProcessService();
+        using var backend = new StubBackend(engine.PipeName);
+        using var vm = new MainViewModel(engine, new AppSettings { RecentFiles = [], WindowMaximized = false })
+        {
+            UpdateState = new UpdateCheckState(Path.Combine(folder, "update-state.json"), () => Start)
+        };
+        Assert.True(await vm.ConnectIpcAsync());
+        vm.OpenPath(accepted);
+
+        string[]? restartArgs = null;
+        var closeRequests = 0;
+        vm.UpdateApplier = (_, restartArguments) =>
+        {
+            vm.OpenPath(openedDuringDownload);
+            restartArgs = restartArguments();
+            return Task.FromResult(UpdateApplyResult.RestartScheduled);
+        };
+        vm.CloseForUpdateRequested += () => closeRequests++;
+
+        await vm.ApplyPendingUpdateAsync();
+        await Until(() => closeRequests == 1);
+
+        Assert.Equal(new[] { openedDuringDownload }, restartArgs);
+    });
+
+    [Fact]
     public Task UpdateWithoutAnOpenFileRestartsWithoutArguments() => OnDispatcher(async folder =>
     {
         using var vm = new MainViewModel(new MpvProcessService(), new AppSettings { RecentFiles = [], WindowMaximized = false })
@@ -96,9 +128,9 @@ public sealed class UpdateFlowViewModelTests
         };
         var closeRequests = 0;
         string[]? restartArgs = [];
-        vm.UpdateApplier = (_, args) =>
+        vm.UpdateApplier = (_, restartArguments) =>
         {
-            restartArgs = args;
+            restartArgs = restartArguments();
             return Task.FromResult(UpdateApplyResult.RestartScheduled);
         };
         vm.CloseForUpdateRequested += () => closeRequests++;

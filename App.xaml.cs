@@ -67,8 +67,9 @@ public partial class App : Application
             return;
         }
 
-        // 소유권은 설정 저장 직후, mpv 정리(최대 1.5초) 전에 놓는다. 새 실행은 저장된 설정을 읽고,
-        // 정리 중인 창에 인자를 맡겨 잃어버리지 않는다.
+        // 닫기가 시작되면 새 인자를 받지 않고, 소유권은 설정 저장 직후 mpv 정리(최대 1.5초) 전에 놓는다.
+        // 그 사이 들어온 실행은 소유권을 기다렸다가 저장된 설정을 읽고, 죽어가는 창에 인자를 맡겨 잃어버리지 않는다.
+        _win.CloseStarted += () => _single?.StopAccepting();
         _win.CloseStatePersisted += () => _single?.BeginShutdown();
 
         var viewModel = _win.DataContext as ViewModels.MainViewModel;

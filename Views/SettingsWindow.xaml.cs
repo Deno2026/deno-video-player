@@ -115,9 +115,7 @@ public partial class SettingsWindow : Window
 
     private void SyncFileAssociations(IReadOnlyCollection<string> selected)
     {
-        var exePath = System.IO.Path.Combine(
-            AppContext.BaseDirectory, "DenoVideoPlayer.exe");
-        FileAssociationService.RegisterApplication(exePath);
+        FileAssociationService.RegisterApplication(FileAssociationService.CurrentExePath);
         FileAssociationService.SyncExtensions(selected, _vm.AllKnownExtensions);
     }
 }

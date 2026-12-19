@@ -154,7 +154,9 @@ function Get-LatestReleaseAssetFromWeb([string]$Owner, [string]$Repo, [string]$M
 
 function Get-LatestReleaseAsset([string]$Owner, [string]$Repo, [string]$Match, $Headers) {
     try {
-        return Get-LatestReleaseAssetFromWeb $Owner $Repo $Match $Headers
+        $asset = Get-LatestReleaseAssetFromWeb $Owner $Repo $Match $Headers
+        if ($asset) { return $asset }
+        Write-Warning "Release page lists no asset matching the pattern; trying the GitHub API."
     } catch {
         Write-Warning "Release page lookup failed ($($_.Exception.Message)); trying the GitHub API."
     }
