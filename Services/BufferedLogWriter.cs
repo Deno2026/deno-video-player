@@ -19,6 +19,8 @@ public sealed class BufferedLogWriter
     private readonly Thread _worker;
     private long _enqueued;
     private long _written;
+    private long _nextCriticalTicket;
+    private long _servingCriticalTicket;
     private long _dropped;
     private long _reportedDrops;
     private bool _closed;
@@ -39,11 +41,18 @@ public sealed class BufferedLogWriter
         lock (_sync)
         {
             // Error storms must not be discarded; a full queue holds the caller only until the worker frees a slot.
+            // Waiting critical lines take freed slots in arrival order, and routine lines never take one first.
             if (critical)
-                while (!_closed && _queue.Count >= _capacity) Monitor.Wait(_sync);
+            {
+                var ticket = _nextCriticalTicket++;
+                while (!_closed && (_queue.Count >= _capacity || ticket != _servingCriticalTicket))
+                    Monitor.Wait(_sync);
+                _servingCriticalTicket++;
+                Monitor.PulseAll(_sync);
+            }
             if (!_closed)
             {
-                if (_queue.Count < _capacity)
+                if (_queue.Count < _capacity && (critical || _servingCriticalTicket == _nextCriticalTicket))
                 {
                     _queue.Enqueue(line);
                     _enqueued++;
@@ -133,11 +142,16 @@ public sealed class BufferedLogWriter
 
     public bool CompleteAndWait(int timeoutMs = 750)
     {
+        var timer = Stopwatch.StartNew();
         lock (_sync)
         {
             _closed = true;
             Monitor.PulseAll(_sync);
         }
-        return _worker.Join(timeoutMs);
+        if (!_worker.Join(timeoutMs)) return false;
+        // A late writer may still be writing lines it took off the queue; those leave only under _sinkSync.
+        if (!Monitor.TryEnter(_sinkSync, Math.Max(0, timeoutMs - (int)timer.ElapsedMilliseconds))) return false;
+        Monitor.Exit(_sinkSync);
+        return true;
     }
 }

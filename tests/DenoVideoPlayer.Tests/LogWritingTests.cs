@@ -78,6 +78,41 @@ public sealed class LogWritingTests : IDisposable
     }
 
     [Fact]
+    public async Task RoutineLinesNeverTakeTheSlotAWaitingCriticalLineIsWaitingFor()
+    {
+        using var entered = new ManualResetEventSlim();
+        using var release = new ManualResetEventSlim();
+        var lines = new ConcurrentQueue<string>();
+        var writer = new BufferedLogWriter(line =>
+        {
+            if (line == "first") { entered.Set(); release.Wait(10000); }
+            lines.Enqueue(line);
+        }, capacity: 1);
+        writer.Write("first");
+        Assert.True(entered.Wait(2000, TestContext.Current.CancellationToken));
+        writer.Write("queued");
+        var critical = Task.Run(() => writer.Write("error", critical: true), TestContext.Current.CancellationToken);
+        await Task.Delay(200, TestContext.Current.CancellationToken);
+
+        using var spamming = new CancellationTokenSource();
+        var spam = Task.Run(() =>
+        {
+            var i = 0;
+            while (!spamming.IsCancellationRequested) writer.Write("routine" + i++);
+        }, TestContext.Current.CancellationToken);
+        await Task.Delay(50, TestContext.Current.CancellationToken);
+        release.Set();
+        await critical.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
+        spamming.Cancel();
+        await spam;
+
+        Assert.True(writer.Flush(5000));
+        Assert.True(writer.CompleteAndWait(2000));
+        var logged = lines.Where(line => !line.Contains("Routine log queue full"));
+        Assert.Equal(new[] { "first", "queued", "error" }, logged.Take(3));
+    }
+
+    [Fact]
     public void CriticalLineKeepsEventOrderWithEarlierRoutineLines()
     {
         var lines = new List<string>();
