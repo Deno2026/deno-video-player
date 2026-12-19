@@ -10,13 +10,13 @@ namespace DenoVideoPlayer.Services;
 /// </summary>
 public sealed class BufferedLogWriter
 {
-    private readonly Channel<string> _queue;
+    // A Reached marker carries no line; the worker signals it once every entry queued ahead of it is written.
+    private readonly record struct Entry(string? Line, ManualResetEventSlim? Reached);
+
+    private readonly Channel<Entry> _queue;
     private readonly Action<string> _sink;
     private readonly object _sinkSync = new();
-    private readonly AutoResetEvent _progress = new(false);
     private readonly Task _worker;
-    private long _accepted;
-    private long _completed;
     private long _dropped;
     private long _reportedDrops;
     private volatile bool _closed;
@@ -26,7 +26,7 @@ public sealed class BufferedLogWriter
     public BufferedLogWriter(Action<string> sink, int capacity = 1024)
     {
         _sink = sink;
-        _queue = Channel.CreateBounded<string>(new BoundedChannelOptions(capacity)
+        _queue = Channel.CreateBounded<Entry>(new BoundedChannelOptions(capacity)
         {
             SingleReader = false,
             FullMode = BoundedChannelFullMode.Wait,
@@ -42,24 +42,21 @@ public sealed class BufferedLogWriter
             WriteInOrder(line);
             return;
         }
-        // Counted before it can be dequeued, so Flush's target always covers every line the worker has written.
-        Interlocked.Increment(ref _accepted);
-        if (_queue.Writer.TryWrite(line)) return;
-        if (critical && !_closed && WriteWhenRoomFrees(line)) return;
-        Interlocked.Decrement(ref _accepted);
+        var entry = new Entry(line, null);
+        if (_queue.Writer.TryWrite(entry)) return;
+        if (critical && !_closed && WaitForRoom(entry, Timeout.Infinite)) return;
         if (_closed || critical) WriteInOrder(line);
         else Interlocked.Increment(ref _dropped);
     }
 
     // Error storms must not be discarded; a full queue holds the caller only until the worker frees a slot.
-    private bool WriteWhenRoomFrees(string line)
+    private bool WaitForRoom(Entry entry, int timeoutMs)
     {
         try
         {
-            _queue.Writer.WriteAsync(line).AsTask().GetAwaiter().GetResult();
-            return true;
+            return _queue.Writer.WriteAsync(entry).AsTask().Wait(timeoutMs);
         }
-        catch (ChannelClosedException)
+        catch (AggregateException error) when (error.InnerException is ChannelClosedException)
         {
             return false;
         }
@@ -85,12 +82,10 @@ public sealed class BufferedLogWriter
     // Lines leave the queue only under _sinkSync and reach the sink before it is released.
     private void DrainQueuedLocked()
     {
-        var wrote = false;
-        while (_queue.Reader.TryRead(out var queued))
+        while (_queue.Reader.TryRead(out var entry))
         {
-            WriteToSinkLocked(queued);
-            Interlocked.Increment(ref _completed);
-            wrote = true;
+            if (entry.Reached is { } reached) reached.Set();
+            else WriteToSinkLocked(entry.Line!);
         }
 
         var dropped = DroppedCount;
@@ -99,7 +94,6 @@ public sealed class BufferedLogWriter
             WriteToSinkLocked($"[{DateTime.Now:yyyy-MM-dd HH:mm:ss.fff}] Warn  Routine log queue full; skipped {dropped - _reportedDrops} lines.\n");
             _reportedDrops = dropped;
         }
-        if (wrote) _progress.Set();
     }
 
     private void WriteToSinkLocked(string line)
@@ -110,22 +104,26 @@ public sealed class BufferedLogWriter
 
     public bool Flush(int timeoutMs = 500)
     {
-        var target = Interlocked.Read(ref _accepted);
+        if (_closed) return WaitForWorker(timeoutMs);
         var timer = Stopwatch.StartNew();
-        while (Interlocked.Read(ref _completed) < target)
-        {
-            var remaining = timeoutMs - (int)timer.ElapsedMilliseconds;
-            if (remaining <= 0) return false;
-            _progress.WaitOne(remaining);
-        }
-        return true;
+        // Not disposed: a marker that outlives the timeout is still signalled later by the worker.
+        var reached = new ManualResetEventSlim();
+        int Remaining() => Math.Max(0, timeoutMs - (int)timer.ElapsedMilliseconds);
+        if (!WaitForRoom(new Entry(null, reached), timeoutMs))
+            return _closed && WaitForWorker(Remaining());
+        return reached.Wait(Remaining());
+    }
+
+    private bool WaitForWorker(int timeoutMs)
+    {
+        try { return _worker.Wait(timeoutMs); }
+        catch { return false; }
     }
 
     public bool CompleteAndWait(int timeoutMs = 750)
     {
         _closed = true;
         _queue.Writer.TryComplete();
-        try { return _worker.Wait(timeoutMs); }
-        catch { return false; }
+        return WaitForWorker(timeoutMs);
     }
 }

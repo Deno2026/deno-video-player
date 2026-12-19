@@ -19,6 +19,35 @@ public sealed class LogWritingTests : IDisposable
     }
 
     [Fact]
+    public void FlushIsNotHeldBackByRoutineLinesDroppedWhileItWaits()
+    {
+        var failedFlushes = 0;
+        for (var round = 0; round < 20; round++)
+        {
+            using var entered = new ManualResetEventSlim();
+            using var release = new ManualResetEventSlim();
+            var writer = new BufferedLogWriter(_ => { entered.Set(); release.Wait(10000); }, capacity: 1);
+            writer.Write("first");
+            Assert.True(entered.Wait(2000, TestContext.Current.CancellationToken));
+            writer.Write("queued");
+
+            using var spamming = new CancellationTokenSource();
+            var spam = Task.Run(() => { while (!spamming.IsCancellationRequested) writer.Write("dropped"); },
+                TestContext.Current.CancellationToken);
+            var flush = Task.Run(() => writer.Flush(1500), TestContext.Current.CancellationToken);
+            Thread.Sleep(50);
+            spamming.Cancel();
+            spam.Wait(TestContext.Current.CancellationToken);
+            release.Set();
+
+            if (!flush.Result) failedFlushes++;
+            Assert.True(writer.CompleteAndWait(2000));
+        }
+
+        Assert.Equal(0, failedFlushes);
+    }
+
+    [Fact]
     public void CriticalLineKeepsEventOrderWithEarlierRoutineLines()
     {
         var lines = new List<string>();
