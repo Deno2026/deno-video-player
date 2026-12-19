@@ -48,6 +48,36 @@ public sealed class LogWritingTests : IDisposable
     }
 
     [Fact]
+    public void TimedOutFlushLeavesNothingBehindThatCrowdsOutLaterLines()
+    {
+        using var firstEntered = new ManualResetEventSlim();
+        using var releaseFirst = new ManualResetEventSlim();
+        using var queuedEntered = new ManualResetEventSlim();
+        using var releaseQueued = new ManualResetEventSlim();
+        var lines = new ConcurrentQueue<string>();
+        var writer = new BufferedLogWriter(line =>
+        {
+            if (line == "first") { firstEntered.Set(); releaseFirst.Wait(10000); }
+            if (line == "queued") { queuedEntered.Set(); releaseQueued.Wait(10000); }
+            lines.Enqueue(line);
+        }, capacity: 1);
+        writer.Write("first");
+        Assert.True(firstEntered.Wait(2000, TestContext.Current.CancellationToken));
+        writer.Write("queued");
+
+        Assert.False(writer.Flush(100));
+        releaseFirst.Set();
+        Assert.True(queuedEntered.Wait(2000, TestContext.Current.CancellationToken));
+        writer.Write("later");
+        releaseQueued.Set();
+
+        Assert.True(writer.Flush(2000));
+        Assert.True(writer.CompleteAndWait(2000));
+        Assert.Equal(0, writer.DroppedCount);
+        Assert.Equal(new[] { "first", "queued", "later" }, lines);
+    }
+
+    [Fact]
     public void CriticalLineKeepsEventOrderWithEarlierRoutineLines()
     {
         var lines = new List<string>();

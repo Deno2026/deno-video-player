@@ -1,5 +1,4 @@
 using System.Diagnostics;
-using System.Threading.Channels;
 
 namespace DenoVideoPlayer.Services;
 
@@ -10,62 +9,62 @@ namespace DenoVideoPlayer.Services;
 /// </summary>
 public sealed class BufferedLogWriter
 {
-    // A Reached marker carries no line; the worker signals it once every entry queued ahead of it is written.
-    private readonly record struct Entry(string? Line, ManualResetEventSlim? Reached);
-
-    private readonly Channel<Entry> _queue;
+    private readonly Queue<string> _queue = new();
+    private readonly int _capacity;
     private readonly Action<string> _sink;
+    // _sync guards the queue and counters. _sinkSync makes dequeue-then-write one step, so lines
+    // reach the sink in queue order and a line counted as written has really been written.
+    private readonly object _sync = new();
     private readonly object _sinkSync = new();
-    private readonly Task _worker;
+    private readonly Thread _worker;
+    private long _enqueued;
+    private long _written;
     private long _dropped;
     private long _reportedDrops;
-    private volatile bool _closed;
+    private bool _closed;
 
-    public long DroppedCount => Interlocked.Read(ref _dropped);
+    public long DroppedCount { get { lock (_sync) return _dropped; } }
 
     public BufferedLogWriter(Action<string> sink, int capacity = 1024)
     {
         _sink = sink;
-        _queue = Channel.CreateBounded<Entry>(new BoundedChannelOptions(capacity)
-        {
-            SingleReader = false,
-            FullMode = BoundedChannelFullMode.Wait,
-            AllowSynchronousContinuations = false
-        });
-        _worker = Task.Run(DrainAsync);
+        _capacity = Math.Max(1, capacity);
+        // A dedicated thread keeps logging and Flush independent of thread-pool starvation.
+        _worker = new Thread(Run) { IsBackground = true, Name = "Deno log writer" };
+        _worker.Start();
     }
 
     public void Write(string line, bool critical = false)
     {
-        if (_closed)
+        lock (_sync)
         {
-            WriteInOrder(line);
-            return;
+            // Error storms must not be discarded; a full queue holds the caller only until the worker frees a slot.
+            if (critical)
+                while (!_closed && _queue.Count >= _capacity) Monitor.Wait(_sync);
+            if (!_closed)
+            {
+                if (_queue.Count < _capacity)
+                {
+                    _queue.Enqueue(line);
+                    _enqueued++;
+                    Monitor.PulseAll(_sync);
+                }
+                else _dropped++;
+                return;
+            }
         }
-        var entry = new Entry(line, null);
-        if (_queue.Writer.TryWrite(entry)) return;
-        if (critical && !_closed && WaitForRoom(entry, Timeout.Infinite)) return;
-        if (_closed || critical) WriteInOrder(line);
-        else Interlocked.Increment(ref _dropped);
+        WriteInOrder(line);
     }
 
-    // Error storms must not be discarded; a full queue holds the caller only until the worker frees a slot.
-    private bool WaitForRoom(Entry entry, int timeoutMs)
+    private void Run()
     {
-        try
+        while (true)
         {
-            return _queue.Writer.WriteAsync(entry).AsTask().Wait(timeoutMs);
-        }
-        catch (AggregateException error) when (error.InnerException is ChannelClosedException)
-        {
-            return false;
-        }
-    }
-
-    private async Task DrainAsync()
-    {
-        while (await _queue.Reader.WaitToReadAsync().ConfigureAwait(false))
-        {
+            lock (_sync)
+            {
+                while (_queue.Count == 0 && !_closed) Monitor.Wait(_sync);
+                if (_queue.Count == 0) return;
+            }
             lock (_sinkSync) DrainQueuedLocked();
         }
     }
@@ -75,55 +74,70 @@ public sealed class BufferedLogWriter
         lock (_sinkSync)
         {
             DrainQueuedLocked();
-            WriteToSinkLocked(line);
+            WriteToSink(line);
         }
     }
 
-    // Lines leave the queue only under _sinkSync and reach the sink before it is released.
+    // Caller holds _sinkSync.
     private void DrainQueuedLocked()
     {
-        while (_queue.Reader.TryRead(out var entry))
+        while (true)
         {
-            if (entry.Reached is { } reached) reached.Set();
-            else WriteToSinkLocked(entry.Line!);
+            string line;
+            lock (_sync)
+            {
+                if (_queue.Count == 0) break;
+                line = _queue.Dequeue();
+                Monitor.PulseAll(_sync);
+            }
+            WriteToSink(line);
+            lock (_sync)
+            {
+                _written++;
+                Monitor.PulseAll(_sync);
+            }
         }
 
-        var dropped = DroppedCount;
+        long dropped;
+        lock (_sync) dropped = _dropped;
         if (dropped != _reportedDrops)
         {
-            WriteToSinkLocked($"[{DateTime.Now:yyyy-MM-dd HH:mm:ss.fff}] Warn  Routine log queue full; skipped {dropped - _reportedDrops} lines.\n");
+            WriteToSink($"[{DateTime.Now:yyyy-MM-dd HH:mm:ss.fff}] Warn  Routine log queue full; skipped {dropped - _reportedDrops} lines.\n");
             _reportedDrops = dropped;
         }
     }
 
-    private void WriteToSinkLocked(string line)
+    private void WriteToSink(string line)
     {
         try { _sink(line); }
         catch { /* Logging must never fail playback or shutdown. */ }
     }
 
+    // Lines leave the queue in order, so once as many lines are written as were queued before this call,
+    // every one of the caller's earlier lines is on the sink.
     public bool Flush(int timeoutMs = 500)
     {
-        if (_closed) return WaitForWorker(timeoutMs);
         var timer = Stopwatch.StartNew();
-        // Not disposed: a marker that outlives the timeout is still signalled later by the worker.
-        var reached = new ManualResetEventSlim();
-        int Remaining() => Math.Max(0, timeoutMs - (int)timer.ElapsedMilliseconds);
-        if (!WaitForRoom(new Entry(null, reached), timeoutMs))
-            return _closed && WaitForWorker(Remaining());
-        return reached.Wait(Remaining());
-    }
-
-    private bool WaitForWorker(int timeoutMs)
-    {
-        try { return _worker.Wait(timeoutMs); }
-        catch { return false; }
+        lock (_sync)
+        {
+            var target = _enqueued;
+            while (_written < target)
+            {
+                var remaining = timeoutMs - (int)timer.ElapsedMilliseconds;
+                if (remaining <= 0) return false;
+                Monitor.Wait(_sync, remaining);
+            }
+            return true;
+        }
     }
 
     public bool CompleteAndWait(int timeoutMs = 750)
     {
-        _closed = true;
-        _queue.Writer.TryComplete();
-        return WaitForWorker(timeoutMs);
+        lock (_sync)
+        {
+            _closed = true;
+            Monitor.PulseAll(_sync);
+        }
+        return _worker.Join(timeoutMs);
     }
 }
