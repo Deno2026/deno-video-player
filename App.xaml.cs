@@ -17,9 +17,6 @@ public partial class App : Application
         AppLog.Start("startup");
         if (StartupArgs.Length > 0) AppLog.Info($"args: {string.Join(" | ", StartupArgs)}");
 
-        var startupSettings = new SettingsService().Load();
-        LocalizationService.Apply(startupSettings.Language);
-
         // ─ Single instance ─ 이미 떠 있으면 첫 인스턴스에 인자 보내고 종료
         _single = new SingleInstance();
         if (!_single.TryClaim(StartupArgs))
@@ -29,6 +26,10 @@ public partial class App : Application
             return;
         }
         AppLog.Info("single-instance owner");
+
+        // 소유권을 얻은 뒤에 읽어야 닫히는 이전 인스턴스가 저장한 설정을 받는다.
+        var startupSettings = new SettingsService().Load();
+        LocalizationService.Apply(startupSettings.Language);
 
         AppDomain.CurrentDomain.UnhandledException += (_, ex) =>
         {

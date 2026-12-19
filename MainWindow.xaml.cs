@@ -698,7 +698,13 @@ public partial class MainWindow : Window
 
     private void OnTopBarMouseMove(object sender, MouseEventArgs e)
     {
-        if (!_topBarDragArmed || _vm.IsFullscreen || e.LeftButton != MouseButtonState.Pressed) return;
+        if (!_topBarDragArmed) return;
+        // 전체화면이나 막대 밖에서 뗀 버튼은 MouseUp이 오지 않으므로 여기서 해제해야 나중 드래그가 창 이동으로 새지 않는다.
+        if (_vm.IsFullscreen || e.LeftButton != MouseButtonState.Pressed)
+        {
+            _topBarDragArmed = false;
+            return;
+        }
         var pos = e.GetPosition(this);
         if (Math.Abs(pos.X - _topBarDownPos.X) < SystemParameters.MinimumHorizontalDragDistance
             && Math.Abs(pos.Y - _topBarDownPos.Y) < SystemParameters.MinimumVerticalDragDistance) return;
