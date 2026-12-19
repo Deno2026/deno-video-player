@@ -25,9 +25,10 @@ public sealed class EdgePanelHoverController
     public const double HandleWidth = 4;
     public const double HandleHeight = 96;
     // Give the thin visual handle a forgiving target without enlarging its UI.
-    public const double HotZoneWidth = 20;
-    public const double HotZoneHeight = 128;
-    public const long OpenDelayMs = 120;
+    public const double HotZoneWidth = 36;
+    public const double HotZoneHeight = 160;
+    // Two foreground pointer-poll frames: deliberate, but perceptually immediate.
+    public const long OpenDelayMs = 60;
     // Brief excursions are tolerated; the existing slide handles the actual exit.
     public const long CloseDelayMs = 180;
 
