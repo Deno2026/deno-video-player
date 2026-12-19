@@ -30,9 +30,6 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
     }
     public ObservableCollection<RecentItem> Recents { get; } = new();
     private const int MaxRecents = 30;
-    private const int TrimLoopSeekCooldownMs = 80;
-    private const double TrimLoopInToleranceSec = 0.05;
-    private const double TrimLoopOutEarlySec = 0.01;
 
     // (MouseActivity / MpvMousePos events 폐기 — 이제 MainWindow가 GetCursorPos polling으로 직접 처리.)
 
@@ -966,10 +963,10 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
         }
         var inS = _trimInSec!.Value;
         var outS = _trimOutSec!.Value;
-        _lastTrimLoopSeekAt = DateTime.MinValue;
         _ = _ipc.SetAbLoop(inS, outS);
-        if (TimePos < inS || TimePos >= outS)
-            SeekTrimPreviewToIn(force: true);
+        // IN 핸들 드래그 중에는 드래그가 던지는 live seek가 위치를 맡는다 — 핸들이 움직일 때마다 seek하면 throttle을 우회한다.
+        if (!Seeking && (TimePos < inS || TimePos >= outS))
+            SeekTrimPreviewToIn();
     }
     public bool HasTrimRange =>
         _trimInSec is double i && _trimOutSec is double o && o > i;
@@ -978,7 +975,6 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
         : "";
 
     private bool _trimBusy;
-    private DateTime _lastTrimLoopSeekAt = DateTime.MinValue;
     // 버튼 IsEnabled — HasTrimRange는 검사 안 함 (disabled되면 클릭 시 toast 안내 못 함).
     // 사용자가 가위 버튼 그냥 누르면 ExecuteTrimAsync 안에서 "IN/OUT 먼저" 안내 toast.
     private bool CanExecuteTrim() => CanExecuteTrimOutput(TrimOutputMode.Clip);
@@ -1005,26 +1001,12 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
         _ = _ipc.ClearAbLoop();
     }
 
-    private bool ShouldRewindTrimPreview(double seconds)
-    {
-        if (!IsTrimMode || !HasTrimRange) return false;
-        var inS = _trimInSec!.Value;
-        var outS = _trimOutSec!.Value;
-        return seconds < inS - TrimLoopInToleranceSec ||
-               seconds >= outS - TrimLoopOutEarlySec;
-    }
-
-    private void SeekTrimPreviewToIn(bool force = false)
+    private void SeekTrimPreviewToIn()
     {
         if (!HasTrimRange) return;
-        var now = DateTime.UtcNow;
-        if (!force && now - _lastTrimLoopSeekAt < TimeSpan.FromMilliseconds(TrimLoopSeekCooldownMs))
-            return;
-
-        _lastTrimLoopSeekAt = now;
         var inS = _trimInSec!.Value;
         TimePos = inS;
-        _ = _ipc.SeekAbsolute(inS);
+        SeekAbsoluteTo(inS);
     }
 
     private async Task<bool> ExecuteTrimAsync(TrimOutputMode outputMode)
@@ -1199,9 +1181,7 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
         // 영상 끝나서 멈춘 상태 → 처음부터 다시 재생 (사용자가 Space 누른 의도)
         if (IsAtEnd)
         {
-            _ = _ipc.SeekAbsolute(0);
-            _ = _ipc.SetPause(false);
-            IsAtEnd = false;
+            SeekAbsoluteTo(0);
             return;
         }
 
@@ -1586,7 +1566,9 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
         }), System.Windows.Threading.DispatcherPriority.ApplicationIdle);
     }
 
-    public void PlayMedia(MediaItem? media)
+    public void PlayMedia(MediaItem? media) => StartMedia(media, startAtSec: null);
+
+    private void StartMedia(MediaItem? media, double? startAtSec)
     {
         Services.AppLog.Info($"PlayMedia: {media?.FileName ?? "(null)"}");
         if (media is null) return;
@@ -1616,6 +1598,7 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
         State = PlayerState.Loading;
         SetLocalizedStatus("LoadingStatus");
         IsAtEnd = false;
+        _pendingStartSec = startAtSec;
         _ = _ipc.LoadFile(media.FullPath);
         _ = _ipc.SetPause(false);
         // mpv는 loop-file을 file 간에 유지. 새 파일 로드마다 우리 Repeat 모드와 강제 sync.
@@ -1638,7 +1621,7 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
         Seeking = false;
         IsAtEnd = false;
         _activeMpvPath = null;
-        _lastTrimLoopSeekAt = DateTime.MinValue;
+        _pendingStartSec = null;
     }
 
     private void ApplyVisualizer(MediaKind kind)
@@ -1664,18 +1647,31 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
         if (target is not null && target != CurrentMedia) PlayMedia(target);
     }
 
-    private void SeekBy(double delta)
+    public void SeekBy(double delta)
     {
         _pendingPlaylistEndReason = null;
         if (CurrentMedia is null || CurrentMedia.Kind == MediaKind.Image) return;
-        // EOF 상태에서 ← 누르면: 끝에서 delta초 뒤로 + 자동 재생
+        // EOF 상태에서 ← 누르면: 끝에서 delta초 뒤로 + 자동 재생. 끝 너머로는 갈 곳이 없다.
         if (IsAtEnd)
         {
-            var target = Math.Max(0, Duration + delta);
-            _ = _ipc.SeekAbsolute(target);
-            _ = _ipc.SetPause(false);
-            IsAtEnd = false;
+            if (delta >= 0) return;
+            SeekAbsoluteTo(Math.Max(0, Duration + delta));
             return;
+        }
+        if (_pendingStartSec is { } pendingStart)
+        {
+            SeekAbsoluteTo(Math.Max(0, pendingStart + delta));
+            return;
+        }
+        // 편집 모드 미리듣기 구간을 벗어나는 seek는 구간 시작(IN)으로 보낸다.
+        if (IsTrimMode && HasTrimRange)
+        {
+            var target = TimePos + delta;
+            if (target < _trimInSec!.Value || target >= _trimOutSec!.Value)
+            {
+                SeekTrimPreviewToIn();
+                return;
+            }
         }
         _ = _ipc.SeekRelative(delta);
     }
@@ -1752,10 +1748,16 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
     }
 
     private int _seekRevision;
+    // 한 번의 seek 제스처 동안 mpv로 이미 보낸 마지막 절대 위치. 같은 위치를 다시 보내 오디오를 또 끊지 않는다.
+    private double? _seekSentSec;
+    // mpv가 EOF에서 파일을 내렸을 때 다시 loadfile한 뒤 file-loaded에서 적용할 시작 위치.
+    private double? _pendingStartSec;
+
     public void BeginSeek()
     {
         _pendingPlaylistEndReason = null;
         Interlocked.Increment(ref _seekRevision);
+        _seekSentSec = null;
         Seeking = true;
     }
 
@@ -1763,17 +1765,15 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
     /// 사용자가 새 위치로 seek 확정. mpv가 seek 명령을 적용하기 직전까지 이전 위치의
     /// time-pos를 마지막으로 한 번 더 emit하는 경우가 있어, Seeking=true 상태를 짧게
     /// 더 유지해 그 stale 값이 thumb을 원래 자리로 끌어오는 'snap back'을 방지한다.
+    /// 그 창 안에 도착한 실제 time-pos는 버려지므로 확정 위치를 TimePos에 직접 반영한다.
     /// </summary>
     public async void EndSeek(double seconds)
     {
         _pendingPlaylistEndReason = null;
         var revision = Volatile.Read(ref _seekRevision);
-        _ = _ipc.SeekAbsolute(seconds);
-        if (IsAtEnd)
-        {
-            _ = _ipc.SetPause(false);
-            IsAtEnd = false;
-        }
+        TimePos = seconds;
+        if (_seekSentSec != seconds)
+            SendAbsoluteSeek(seconds);
         // mpv가 새 위치를 반영한 time-pos를 보내기 충분한 시간 동안 Seeking 유지
         try { await Task.Delay(250, _lifetimeCts.Token).ConfigureAwait(false); }
         catch (OperationCanceledException) { return; }
@@ -1786,94 +1786,162 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
 
     /// <summary>드래그 중 live preview seek. UI(TimePos)를 즉시 갱신하고 mpv에도 명령.
     /// 일시정지 상태에서는 mpv가 time-pos event를 느리게 보내거나 한 번만 보내서
-    /// UI 반영이 늦음. 즉시 set으로 SeekBar Value/시간 표시가 바로 따라옴.</summary>
+    /// UI 반영이 늦음. 즉시 set으로 SeekBar Value/시간 표시가 바로 따라옴.
+    /// 오디오는 seek마다 출력이 끊기고 소리 미리보기도 없어 드래그 중에는 위치만 갱신하고 EndSeek에서 한 번만 seek한다.</summary>
     public void LiveSeek(double seconds)
     {
         _pendingPlaylistEndReason = null;
         TimePos = seconds;
+        if (CurrentMedia?.Kind == MediaKind.Audio) return;
+        SendAbsoluteSeek(seconds);
+    }
+
+    private void SendAbsoluteSeek(double seconds)
+    {
+        _seekSentSec = seconds;
+        SeekAbsoluteTo(seconds);
+    }
+
+    /// <summary>
+    /// keep-open=no라 mpv는 EOF에서 파일을 내리고 idle로 돈다. 그 상태의 seek/play는 빈 플레이어에 가므로
+    /// 현재 파일을 다시 loadfile하고, 로드가 끝난 뒤(OnFileLoaded) 그 위치로 seek한다.
+    /// </summary>
+    private void SeekAbsoluteTo(double seconds)
+    {
+        if (CurrentMedia is { } media && IsAtEnd)
+        {
+            TimePos = seconds;
+            StartMedia(media, seconds);
+            return;
+        }
+        if (_pendingStartSec is not null)
+        {
+            TimePos = seconds;
+            _pendingStartSec = seconds;
+            return;
+        }
         _ = _ipc.SeekAbsolute(seconds);
     }
 
     // mpv 이벤트가 매 frame (60Hz+) 옴 → UI 스레드 dispatch 폭주를 막아 키 입력 응답성 확보
     private DateTime _lastTimePosAt;
+    private JsonElement? _trailingTimePos;
+    private bool _trailingTimePosScheduled;
+    private readonly object _timePosGate = new();
     private string? _activeMpvPath;
 
     private void OnMpvPropertyChanged(string name, JsonElement? value)
     {
-        // throttle을 dispatcher 진입 전에 — 큐 자체를 비움
+        // throttle을 dispatcher 진입 전에 — 큐 자체를 비움. 창 안에서 버려진 마지막 값은 창이 끝날 때 한 번 반영한다
+        // (일시정지 중에는 seek 뒤 time-pos가 한 번만 오므로 첫 값만 남기면 시간 표시가 어긋난다).
         if (name == "time-pos")
         {
-            var now = DateTime.UtcNow;
-            var throttleMs = IsTrimMode && HasTrimRange ? 30 : 120;
-            if (now - _lastTimePosAt < TimeSpan.FromMilliseconds(throttleMs)) return;
-            _lastTimePosAt = now;
+            var throttle = TimeSpan.FromMilliseconds(IsTrimMode && HasTrimRange ? 30 : 120);
+            TimeSpan wait;
+            lock (_timePosGate)
+            {
+                var now = DateTime.UtcNow;
+                var elapsed = now - _lastTimePosAt;
+                if (elapsed >= throttle)
+                {
+                    _lastTimePosAt = now;
+                    _trailingTimePos = null;
+                    wait = TimeSpan.Zero;
+                }
+                else
+                {
+                    _trailingTimePos = value;
+                    if (_trailingTimePosScheduled) return;
+                    _trailingTimePosScheduled = true;
+                    wait = throttle - elapsed;
+                }
+            }
+            if (wait > TimeSpan.Zero)
+            {
+                _ = FlushTrailingTimePosAsync(wait);
+                return;
+            }
         }
 
-        OnUi(() =>
+        OnUi(() => ApplyMpvProperty(name, value));
+    }
+
+    private async Task FlushTrailingTimePosAsync(TimeSpan wait)
+    {
+        try { await Task.Delay(wait, _lifetimeCts.Token).ConfigureAwait(false); }
+        catch (OperationCanceledException) { return; }
+
+        JsonElement? latest;
+        lock (_timePosGate)
         {
-            switch (name)
-            {
-                case "time-pos":
-                    if (!Seeking && TryGetDouble(value, out var t))
+            _trailingTimePosScheduled = false;
+            latest = _trailingTimePos;
+            _trailingTimePos = null;
+            if (latest is not null) _lastTimePosAt = DateTime.UtcNow;
+        }
+        if (latest is not null)
+            OnUi(() => ApplyMpvProperty("time-pos", latest));
+    }
+
+    private void ApplyMpvProperty(string name, JsonElement? value)
+    {
+        switch (name)
+        {
+            case "time-pos":
+                if (!Seeking && TryGetDouble(value, out var t))
+                    TimePos = t;
+                break;
+            case "duration":
+                if (TryGetDouble(value, out var d)) Duration = d;
+                break;
+            case "pause":
+                if (TryGetBool(value, out var p)) IsPaused = p;
+                break;
+            case "volume":
+                if (TryGetDouble(value, out var v))
+                {
+                    // mpv → UI 동기화 시 setter 재진입 막기 위해 직접 백킹 변경
+                    if (Math.Abs(_volume - v) > 0.5)
                     {
-                        if (ShouldRewindTrimPreview(t))
-                            SeekTrimPreviewToIn();
-                        else
-                            TimePos = t;
+                        _volume = Math.Clamp(v, 0, 100);
+                        Settings.Volume = (int)Math.Round(_volume);
+                        Raise(nameof(Volume));
                     }
-                    break;
-                case "duration":
-                    if (TryGetDouble(value, out var d)) Duration = d;
-                    break;
-                case "pause":
-                    if (TryGetBool(value, out var p)) IsPaused = p;
-                    break;
-                case "volume":
-                    if (TryGetDouble(value, out var v))
-                    {
-                        // mpv → UI 동기화 시 setter 재진입 막기 위해 직접 백킹 변경
-                        if (Math.Abs(_volume - v) > 0.5)
-                        {
-                            _volume = Math.Clamp(v, 0, 100);
-                            Settings.Volume = (int)Math.Round(_volume);
-                            Raise(nameof(Volume));
-                        }
-                    }
-                    break;
-                case "mute":
-                    if (TryGetBool(value, out var mt) && _muted != mt)
-                    {
-                        _muted = mt; Settings.Muted = mt; Raise(nameof(IsMuted));
-                    }
-                    break;
-                case "speed":
-                    if (TryGetDouble(value, out var sp) && Math.Abs(_speed - sp) > 0.001)
-                    {
-                        _speed = sp; Settings.PlaybackRate = sp;
-                        Raise(nameof(Speed)); Raise(nameof(SpeedDisplay));
-                    }
-                    break;
-                case "filename":
-                    if (value is { ValueKind: JsonValueKind.String } se)
-                        FileNameDisplay = se.GetString() ?? FileNameDisplay;
-                    break;
-                case "path":
-                    if (value is { ValueKind: JsonValueKind.String } pathValue)
-                        _activeMpvPath = pathValue.GetString();
-                    break;
-                case "eof-reached":
-                    if (TryGetBool(value, out var eof)) IsAtEnd = eof;
-                    break;
-                case "dwidth":
-                    if (TryGetDouble(value, out var dw)) SetVideoDisplayWidth(dw);
-                    break;
-                case "dheight":
-                    if (TryGetDouble(value, out var dh)) SetVideoDisplayHeight(dh);
-                    break;
-                // mouse-pos observe 폐기 — MainWindow의 GetCursorPos polling이 fullscreen
-                // mouse 활동과 native video 입력을 담당. mpv 좌표계는 신뢰하지 않는다.
-            }
-        });
+                }
+                break;
+            case "mute":
+                if (TryGetBool(value, out var mt) && _muted != mt)
+                {
+                    _muted = mt; Settings.Muted = mt; Raise(nameof(IsMuted));
+                }
+                break;
+            case "speed":
+                if (TryGetDouble(value, out var sp) && Math.Abs(_speed - sp) > 0.001)
+                {
+                    _speed = sp; Settings.PlaybackRate = sp;
+                    Raise(nameof(Speed)); Raise(nameof(SpeedDisplay));
+                }
+                break;
+            case "filename":
+                if (value is { ValueKind: JsonValueKind.String } se)
+                    FileNameDisplay = se.GetString() ?? FileNameDisplay;
+                break;
+            case "path":
+                if (value is { ValueKind: JsonValueKind.String } pathValue)
+                    _activeMpvPath = pathValue.GetString();
+                break;
+            case "eof-reached":
+                if (TryGetBool(value, out var eof)) IsAtEnd = eof;
+                break;
+            case "dwidth":
+                if (TryGetDouble(value, out var dw)) SetVideoDisplayWidth(dw);
+                break;
+            case "dheight":
+                if (TryGetDouble(value, out var dh)) SetVideoDisplayHeight(dh);
+                break;
+            // mouse-pos observe 폐기 — MainWindow의 GetCursorPos polling이 fullscreen
+            // mouse 활동과 native video 입력을 담당. mpv 좌표계는 신뢰하지 않는다.
+        }
     }
 
     private void OnFileLoaded()
@@ -1881,13 +1949,30 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
         Services.AppLog.Info($"OnFileLoaded: {CurrentMedia?.FileName}");
         OnUi(() =>
         {
+            // 빠르게 Next를 누르면 이전 파일의 file-loaded가 새 파일 로딩 중에 도착한다.
+            if (CurrentMedia is null || !PathsEqual(_activeMpvPath, CurrentMedia.FullPath))
+            {
+                Services.AppLog.Info(
+                    $"  -> ignore stale file-loaded active={_activeMpvPath ?? "(none)"} current={CurrentMedia?.FullPath ?? "(none)"}");
+                return;
+            }
+
             State = IsPaused ? PlayerState.Paused : PlayerState.Playing;
             IsAtEnd = false;
             StatusMessage = "";
+            // EOF 후 자동 next 시: mpv가 keep-open=yes로 pause=true 상태일 수 있음.
+            // 새 파일 로드되면 무조건 재생되도록 한 번 더 보장.
+            _ = _ipc.SetPause(false);
+
+            if (_pendingStartSec is { } startAt)
+            {
+                _pendingStartSec = null;
+                if (IsTrimMode && HasTrimRange)
+                    _ = _ipc.SetAbLoop(_trimInSec!.Value, _trimOutSec!.Value);
+                if (startAt > 0)
+                    _ = _ipc.SeekAbsolute(startAt);
+            }
         });
-        // EOF 후 자동 next 시: mpv가 keep-open=yes로 pause=true 상태일 수 있음.
-        // 새 파일 로드되면 무조건 재생되도록 한 번 더 보장.
-        _ = _ipc.SetPause(false);
     }
 
     private static readonly Random _rng = new();
@@ -1910,8 +1995,8 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
                 if (IsTrimMode && HasTrimRange && CurrentMedia is not null)
                 {
                     Services.AppLog.Info("  -> Trim preview replay");
-                    SeekTrimPreviewToIn(force: true);
-                    _ = _ipc.SetPause(false);
+                    IsAtEnd = true;
+                    SeekTrimPreviewToIn();
                     return;
                 }
 
@@ -1928,6 +2013,8 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
                     ReferenceEquals(CurrentMedia, _pendingPlaylistMedia))
                 {
                     _pendingPlaylistEndReason = reason ?? "eof";
+                    // 자동 진행을 기다리는 동안에도 mpv는 이미 파일을 내렸다 — 그 사이 재생/seek는 다시 로드해야 한다.
+                    IsAtEnd = true;
                     return;
                 }
 
@@ -1947,6 +2034,7 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
                 if (!PlaybackEndPolicy.AllowsLinearAdvance(Settings.AutoPlayNext, Repeat))
                 {
                     Services.AppLog.Info("  -> stop (AutoPlayNext disabled)");
+                    EnterEndedState();
                     return;
                 }
 
@@ -1972,6 +2060,7 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
                 }
 
                 Services.AppLog.Info("  -> stop (no more of same kind)");
+                EnterEndedState();
             }
             else if (reason == "error")
             {
@@ -1983,6 +2072,13 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
                 SetLocalizedFailure(PlayerFailureKind.Media, "CannotPlayThisFile");
             }
         });
+    }
+
+    /// <summary>다음에 재생할 것이 없을 때 — mpv는 파일을 내리고 idle이므로 재생 버튼을 재생 모양으로, 다시 재생은 loadfile로 한다.</summary>
+    private void EnterEndedState()
+    {
+        IsAtEnd = true;
+        IsPaused = true;
     }
 
     /// <summary>현재 항목 다음 인덱스부터 같은 kind인 첫 항목.</summary>

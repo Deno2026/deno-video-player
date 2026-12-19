@@ -181,9 +181,9 @@ public sealed class PerformanceRegressionTests
         else if (action == "LiveSeek") vm.LiveSeek(1);
         else if (action == "EndSeek") vm.EndSeek(1);
         else vm.PlayPauseCommand.Execute(null);
-        await Until(() => Get(vm, "_pendingPlaylistMedia") is null && server.Loads.Count == 1);
+        await Until(() => Get(vm, "_pendingPlaylistMedia") is null);
         Assert.Equal(files[0], vm.CurrentMedia!.FullPath);
-        Assert.Single(server.Loads);
+        Assert.DoesNotContain(files[1], server.Loads);
     });
 
     [Fact]

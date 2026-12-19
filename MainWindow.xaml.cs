@@ -1801,9 +1801,18 @@ public partial class MainWindow : Window
     // 사용자 시각에선 어색 → mouse position 자체를 직접 Slider.Value로 mapping.
     // Slider style의 IsMoveToPointEnabled / Thumb DragDelta는 더 이상 사용 안 함.
     // ============================================================
-    private bool _seekDragging;
+    private SeekDragController? _seekDrag;
+    private SeekDragController SeekDrag => _seekDrag ??= new SeekDragController(_vm);
+    // OSD 숨김 경로가 이 이름으로 드래그를 읽고 끝낸다 — 상태는 SeekDragController 하나만 가진다.
+    private bool _seekDragging
+    {
+        get => _seekDrag?.IsDragging == true;
+        set { if (!value) _seekDrag?.Abandon(); }
+    }
     private bool _volDragging;
     private DateTime _lastLiveSeek;
+    private readonly WheelNotchAccumulator _seekWheel = new();
+    private readonly WheelNotchAccumulator _speedWheel = new();
 
     private void OnSeekDown(object sender, MouseButtonEventArgs e)
     {
@@ -1811,10 +1820,8 @@ public partial class MainWindow : Window
         // 편집 모드일 땐 SeekBar drag/click 막음 — IN/OUT 핸들만 사용
         if (_vm.IsTrimMode) { e.Handled = true; return; }
         sl.CaptureMouse();
-        _seekDragging = true;
-        _vm.BeginSeek();
         ApplyMousePosToSlider(sl, e.GetPosition(sl)); // 즉시 클릭 지점으로 점프
-        _vm.LiveSeek(sl.Value);
+        SeekDrag.Press(sl.Value);
         e.Handled = true;
     }
 
@@ -1822,29 +1829,26 @@ public partial class MainWindow : Window
     {
         if (!_seekDragging || sender is not Slider sl) return;
         ApplyMousePosToSlider(sl, e.GetPosition(sl));
-        var now = DateTime.UtcNow;
-        if (now - _lastLiveSeek < TimeSpan.FromMilliseconds(80)) return;
-        _lastLiveSeek = now;
-        _vm.LiveSeek(sl.Value);
+        if (!SeekDrag.Move(sl.Value, e.LeftButton == MouseButtonState.Pressed))
+            sl.ReleaseMouseCapture();
     }
 
     private void OnSeekUp(object sender, MouseButtonEventArgs e)
     {
         if (!_seekDragging || sender is not Slider sl) return;
-        sl.ReleaseMouseCapture();
-        _seekDragging = false;
         ApplyMousePosToSlider(sl, e.GetPosition(sl));
         Services.AppLog.Info($"OnSeekUp: final value={sl.Value:F2}");
-        _vm.EndSeek(sl.Value);
+        // 캡처를 풀면 LostMouseCapture가 동기로 들어오므로 드래그는 그 전에 끝내 둔다.
+        SeekDrag.End(sl.Value);
+        sl.ReleaseMouseCapture();
         e.Handled = true;
     }
 
     private void OnSeekLostCapture(object sender, MouseEventArgs e)
     {
-        if (!_seekDragging || Mouse.LeftButton == MouseButtonState.Pressed) return;
-        _seekDragging = false;
-        if (sender is Slider sl)
-            _vm.EndSeek(sl.Value);
+        // 자식(Thumb)의 capture 상실도 버블링으로 들어온다.
+        if (!_seekDragging || !ReferenceEquals(e.OriginalSource, sender) || sender is not Slider sl) return;
+        SeekDrag.End(sl.Value);
     }
 
     private void OnVolumeSliderDown(object sender, MouseButtonEventArgs e)
@@ -1859,21 +1863,27 @@ public partial class MainWindow : Window
     private void OnVolumeSliderMove(object sender, MouseEventArgs e)
     {
         if (!_volDragging || sender is not Slider sl) return;
+        if (e.LeftButton != MouseButtonState.Pressed)
+        {
+            _volDragging = false;
+            sl.ReleaseMouseCapture();
+            return;
+        }
         ApplyMousePosToSlider(sl, e.GetPosition(sl));
     }
 
     private void OnVolumeSliderUp(object sender, MouseButtonEventArgs e)
     {
         if (!_volDragging || sender is not Slider sl) return;
-        sl.ReleaseMouseCapture();
         _volDragging = false;
+        sl.ReleaseMouseCapture();
         ApplyMousePosToSlider(sl, e.GetPosition(sl));
         e.Handled = true;
     }
 
     private void OnVolumeLostCapture(object sender, MouseEventArgs e)
     {
-        if (!_volDragging || Mouse.LeftButton == MouseButtonState.Pressed) return;
+        if (!_volDragging || !ReferenceEquals(e.OriginalSource, sender)) return;
         _volDragging = false;
         if (sender is Slider sl)
             _vm.Volume = sl.Value;
@@ -1899,8 +1909,8 @@ public partial class MainWindow : Window
     }
     private void OnSeekWheel(object sender, MouseWheelEventArgs e)
     {
-        if (e.Delta > 0) _vm.Seek5ForwardCommand.Execute(null);
-        else _vm.Seek5BackwardCommand.Execute(null);
+        var notches = _seekWheel.Add(e.Delta);
+        if (notches != 0) _vm.SeekBy(5 * notches);
         e.Handled = true;
     }
     // ============================================================
@@ -1995,8 +2005,8 @@ public partial class MainWindow : Window
 
     private void OnSpeedWheel(object sender, MouseWheelEventArgs e)
     {
-        if (e.Delta > 0) _vm.IncreaseSpeedCommand.Execute(null);
-        else _vm.DecreaseSpeedCommand.Execute(null);
+        var notches = _speedWheel.Add(e.Delta);
+        if (notches != 0) _vm.Speed = Math.Round(_vm.Speed + 0.25 * notches, 2);
         e.Handled = true;
     }
     private void OnSpeedButtonClick(object sender, RoutedEventArgs e)
