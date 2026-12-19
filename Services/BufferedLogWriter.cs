@@ -42,23 +42,26 @@ public sealed class BufferedLogWriter
             WriteInOrder(line);
             return;
         }
-        if (_queue.Writer.TryWrite(line)) Interlocked.Increment(ref _accepted);
-        else if (_closed) WriteInOrder(line);
-        else if (critical) WriteWhenRoomFrees(line);
+        // Counted before it can be dequeued, so Flush's target always covers every line the worker has written.
+        Interlocked.Increment(ref _accepted);
+        if (_queue.Writer.TryWrite(line)) return;
+        if (critical && !_closed && WriteWhenRoomFrees(line)) return;
+        Interlocked.Decrement(ref _accepted);
+        if (_closed || critical) WriteInOrder(line);
         else Interlocked.Increment(ref _dropped);
     }
 
     // Error storms must not be discarded; a full queue holds the caller only until the worker frees a slot.
-    private void WriteWhenRoomFrees(string line)
+    private bool WriteWhenRoomFrees(string line)
     {
         try
         {
             _queue.Writer.WriteAsync(line).AsTask().GetAwaiter().GetResult();
-            Interlocked.Increment(ref _accepted);
+            return true;
         }
         catch (ChannelClosedException)
         {
-            WriteInOrder(line);
+            return false;
         }
     }
 

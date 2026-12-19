@@ -17,13 +17,15 @@ internal sealed class SingleInstance : IDisposable
     private static readonly string DefaultPipeName =
         $"DenoVideoPlayer.SingleInstance.Pipe.Session{GetCurrentSessionId()}";
 
-    private const int ConnectTimeoutMs = 1000;
-    private static readonly TimeSpan HandOffWindow = TimeSpan.FromSeconds(4);
+    private const int DefaultConnectTimeoutMs = 1000;
+    private static readonly TimeSpan DefaultHandOffWindow = TimeSpan.FromSeconds(4);
     private static readonly TimeSpan ClaimRetryDelay = TimeSpan.FromMilliseconds(100);
     private static readonly TimeSpan PipeCreateRetryDelay = TimeSpan.FromMilliseconds(250);
 
     private readonly string _mutexName;
     private readonly string _pipeName;
+    private readonly TimeSpan _handOffWindow;
+    private readonly int _connectTimeoutMs;
     private Mutex? _mutex;
     private bool _ownsMutex;
     private CancellationTokenSource? _cts;
@@ -32,10 +34,13 @@ internal sealed class SingleInstance : IDisposable
 
     public SingleInstance() : this(DefaultMutexName, DefaultPipeName) { }
 
-    internal SingleInstance(string mutexName, string pipeName)
+    internal SingleInstance(string mutexName, string pipeName,
+        TimeSpan? handOffWindow = null, int connectTimeoutMs = DefaultConnectTimeoutMs)
     {
         _mutexName = mutexName;
         _pipeName = pipeName;
+        _handOffWindow = handOffWindow ?? DefaultHandOffWindow;
+        _connectTimeoutMs = connectTimeoutMs;
     }
 
     internal int PipeCreateAttempts => Volatile.Read(ref _pipeCreateAttempts);
@@ -84,8 +89,9 @@ internal sealed class SingleInstance : IDisposable
         while (!TryAcquire(TimeSpan.Zero))
         {
             if (TrySendArgs(args)) return false;
-            if (elapsed.Elapsed >= HandOffWindow) return false;
+            // 연결 시도(최대 1초) 중에 소유자가 놓았을 수 있으니 마감 확인 전에 한 번 더 잡아 본다.
             if (TryAcquire(ClaimRetryDelay)) break;
+            if (elapsed.Elapsed >= _handOffWindow) return false;
         }
 
         _ownsMutex = true;
@@ -183,7 +189,7 @@ internal sealed class SingleInstance : IDisposable
         {
             using var client = new NamedPipeClientStream(
                 ".", _pipeName, PipeDirection.Out, PipeOptions.CurrentUserOnly);
-            client.Connect(ConnectTimeoutMs);
+            client.Connect(_connectTimeoutMs);
             using var writer = new StreamWriter(client, new UTF8Encoding(false)) { AutoFlush = true, NewLine = "\n" };
             writer.WriteLine(JsonSerializer.Serialize(args));
             return true;

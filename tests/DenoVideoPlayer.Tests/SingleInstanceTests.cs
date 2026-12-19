@@ -129,6 +129,32 @@ public sealed class SingleInstanceTests : IDisposable
     }
 
     [Fact]
+    public async Task OwnerLettingGoDuringTheLastHandOffAttemptStillLetsTheLaunchClaim()
+    {
+        var closing = NewOwnerThread();
+        var launching = NewOwnerThread();
+        var oldInstance = NewInstance(closing);
+        var received = new ConcurrentQueue<string[]>();
+        Assert.True(closing.Run(() => oldInstance.TryClaim(Array.Empty<string>())));
+        oldInstance.ArgsReceived += received.Enqueue;
+        closing.Run(() => { oldInstance.StopAccepting(); return 0; });
+
+        var newInstance = new SingleInstance(_mutexName, _pipeName,
+            handOffWindow: TimeSpan.FromMilliseconds(1000), connectTimeoutMs: 800);
+        _cleanup.Add(new DisposeOn(launching, newInstance));
+        var launch = Task.Run(
+            () => launching.Run(() => newInstance.TryClaim(new[] { @"C:\media\clip.mp4" })),
+            TestContext.Current.CancellationToken);
+
+        // The second connect attempt spans roughly 0.9-1.7 s, so this release lands after the deadline.
+        await Task.Delay(1300, TestContext.Current.CancellationToken);
+        closing.Run(() => { oldInstance.BeginShutdown(); return 0; });
+
+        Assert.True(await launch.WaitAsync(TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken));
+        Assert.Empty(received);
+    }
+
+    [Fact]
     public void LaunchWaitsForAnUnresponsiveOwnerToLetGoInsteadOfLosingItsFile()
     {
         var unresponsive = NewOwnerThread();

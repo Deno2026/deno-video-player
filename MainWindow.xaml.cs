@@ -171,6 +171,8 @@ public partial class MainWindow : Window
         SourceInitialized += OnSourceInit;
         Loaded   += OnWindowLoaded;
         Closing += OnWindowClosing;
+        // 상단 막대 밖에서 뗀 버튼은 막대의 MouseUp에 오지 않는다. 어디서 떼든 드래그 준비를 풀어야 다음 드래그가 창 이동으로 새지 않는다.
+        PreviewMouseLeftButtonUp += (_, _) => _topBarDragArmed = false;
         DragEnter += OnDragOver;
         DragOver  += OnDragOver;
         DragLeave += OnDragLeave;
@@ -692,6 +694,7 @@ public partial class MainWindow : Window
             e.Handled = true;
             return;
         }
+        if (_vm.IsFullscreen) return;
         _topBarDragArmed = true;
         _topBarDownPos = e.GetPosition(this);
     }

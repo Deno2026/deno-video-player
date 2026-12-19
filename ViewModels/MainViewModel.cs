@@ -1044,15 +1044,21 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
         RaiseTrimExportCommands();
         try
         {
-            if (await Task.Run(Services.TrimService.FindFfmpeg).ConfigureAwait(true) is null)
+            // ffmpeg 확인은 백그라운드에서 돌기 때문에 그 사이 창이 닫혔을 수 있다. 닫힌 뒤 대화상자를 띄우지 않는다.
+            var ffmpeg = await Task.Run(Services.TrimService.FindFfmpeg).ConfigureAwait(true);
+            if (_lifetimeCts.IsCancellationRequested) return false;
+            if (ffmpeg is null)
             {
                 Toast?.Invoke(L("FfmpegPreparing"));
                 var prepared = await Services.RuntimeDependencyService
                     .EnsureFfmpegAsync(UpdateFfmpegPrepareStatus, _lifetimeCts.Token)
                     .ConfigureAwait(true);
                 if (_lifetimeCts.IsCancellationRequested) return false;
-                if (!prepared.Success ||
-                    await Task.Run(Services.TrimService.FindFfmpeg).ConfigureAwait(true) is null)
+                ffmpeg = prepared.Success
+                    ? await Task.Run(Services.TrimService.FindFfmpeg).ConfigureAwait(true)
+                    : null;
+                if (_lifetimeCts.IsCancellationRequested) return false;
+                if (ffmpeg is null)
                 {
                     Toast?.Invoke(LF("FfmpegPrepareFailed", prepared.Error));
                     return false;
@@ -1080,7 +1086,8 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
                 return false;
             }
 
-            if (!ReferenceEquals(CurrentMedia, media) ||
+            if (_lifetimeCts.IsCancellationRequested ||
+                !ReferenceEquals(CurrentMedia, media) ||
                 _trimInSec != inS || _trimOutSec != outS)
                 return false;
 
