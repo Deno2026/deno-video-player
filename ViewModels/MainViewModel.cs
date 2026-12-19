@@ -1613,6 +1613,9 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
         SetLocalizedStatus("LoadingStatus");
         IsAtEnd = false;
         _pendingStartSec = startAtSec;
+        // MP3 exact seek이 13~38ms의 엉뚱한 오디오로 시작하는 것을 막는다 (ao=pcm 캡처로 실측).
+        // 영상은 키프레임 직후 seek마다 GOP 전체를 다시 디코딩해 느려지므로 0으로 둔다.
+        _ = _ipc.SendAsync("set_property", "hr-seek-demuxer-offset", media.Kind == MediaKind.Audio ? 0.25 : 0.0);
         _ = _ipc.LoadFile(media.FullPath);
         _ = _ipc.SetPause(false);
         // mpv는 loop-file을 file 간에 유지. 새 파일 로드마다 우리 Repeat 모드와 강제 sync.
@@ -1663,12 +1666,13 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
 
     public void SeekBy(double delta)
     {
-        _pendingPlaylistEndReason = null;
         if (CurrentMedia is null || CurrentMedia.Kind == MediaKind.Image) return;
-        // EOF 상태에서 ← 누르면: 끝에서 delta초 뒤로 + 자동 재생. 끝 너머로는 갈 곳이 없다.
+        // 끝 너머로는 갈 곳이 없다. 아무 일도 하지 않으니 보류 중인 자동 다음 곡도 취소하지 않는다.
+        if (IsAtEnd && delta >= 0) return;
+        _pendingPlaylistEndReason = null;
+        // EOF 상태에서 ← 누르면: 끝에서 delta초 뒤로 + 자동 재생.
         if (IsAtEnd)
         {
-            if (delta >= 0) return;
             SeekAbsoluteTo(Math.Max(0, Duration + delta));
             return;
         }
@@ -1801,12 +1805,13 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
     /// <summary>드래그 중 live preview seek. UI(TimePos)를 즉시 갱신하고 mpv에도 명령.
     /// 일시정지 상태에서는 mpv가 time-pos event를 느리게 보내거나 한 번만 보내서
     /// UI 반영이 늦음. 즉시 set으로 SeekBar Value/시간 표시가 바로 따라옴.
-    /// 오디오는 seek마다 출력이 끊기고 소리 미리보기도 없어 드래그 중에는 위치만 갱신하고 EndSeek에서 한 번만 seek한다.</summary>
-    public void LiveSeek(double seconds)
+    /// 오디오는 seek마다 출력이 끊기므로 드래그 중에는 위치만 갱신하고 EndSeek에서 한 번만 seek한다.
+    /// 편집 IN 손잡이처럼 소리로 위치를 찾는 드래그만 previewAudio로 오디오에도 seek한다.</summary>
+    public void LiveSeek(double seconds, bool previewAudio = false)
     {
         _pendingPlaylistEndReason = null;
         TimePos = seconds;
-        if (CurrentMedia?.Kind == MediaKind.Audio) return;
+        if (!previewAudio && CurrentMedia?.Kind == MediaKind.Audio) return;
         SendAbsoluteSeek(seconds);
     }
 

@@ -1983,7 +1983,7 @@ public partial class MainWindow : Window
         if (now - _lastLiveSeek >= TimeSpan.FromMilliseconds(80))
         {
             _lastLiveSeek = now;
-            _vm.LiveSeek(newIn);
+            _vm.LiveSeek(newIn, previewAudio: true);
         }
     }
     private void OnTrimInDragCompleted(object sender, System.Windows.Controls.Primitives.DragCompletedEventArgs e)

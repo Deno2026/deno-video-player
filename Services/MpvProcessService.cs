@@ -146,8 +146,6 @@ public sealed class MpvProcessService : IDisposable
         Arg("--no-window-dragging");
         Arg("--image-display-duration=inf");
         Arg("--hr-seek=yes");
-        // MP3 exact seek이 13~38ms의 엉뚱한 오디오로 시작하는 것을 막는다 (ao=pcm 캡처로 실측).
-        Arg("--hr-seek-demuxer-offset=0.25");
         Arg("--cache=yes");
         Arg("--background=color");
         Arg("--background-color=#0B0E0C");

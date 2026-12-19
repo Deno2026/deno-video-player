@@ -18,14 +18,55 @@ public sealed class PlaybackSeekTests
     private const BindingFlags Private = BindingFlags.Instance | BindingFlags.NonPublic;
 
     [Fact]
-    public void MpvLaunchArgumentsPreventMp3SeekSpliceAndKeepOpenNo()
+    public void MpvLaunchArgumentsKeepExactSeeksAndKeepOpenNo()
     {
         var args = MpvProcessService.BuildArguments(@"\\.\pipe\unused", IntPtr.Zero);
 
         Assert.Contains("--hr-seek=yes", args);
-        Assert.Contains("--hr-seek-demuxer-offset=0.25", args);
         Assert.Contains("--keep-open=no", args);
     }
+
+    [Fact]
+    public Task AudioLoadsPrimeMp3SeeksWhileVideoLoadsDoNot() => WithPlayer(async (vm, mpv, files) =>
+    {
+        await OpenAndLoad(vm, mpv, files[0]);
+        await OpenAndLoad(vm, mpv, files[2]);
+        await OpenAndLoad(vm, mpv, files[1]);
+
+        Assert.Equal(new double?[] { 0.0, 0.25, 0.0 }, mpv.DemuxerOffsetAtLoads);
+    });
+
+    [Fact]
+    public Task ForwardSeekDuringDeferredEofKeepsTheAutoAdvance() => WithPlayer(async (vm, mpv, files) =>
+    {
+        vm.OpenPath(files[0]);
+        Set(vm, "_activeMpvPath", files[0]);
+        vm.Duration = 100;
+        mpv.MarkIdle();
+        Invoke(vm, "OnEndFile", "eof");
+        Assert.True(vm.IsAtEnd);
+
+        vm.Seek5ForwardCommand.Execute(null);
+
+        await Until(() => Get(vm, "_pendingPlaylistMedia") is null && mpv.Loads.Count == 2);
+        Assert.Equal(files[1], mpv.Loads.Last());
+        Assert.Equal(0, mpv.SeeksWhileIdle);
+    });
+
+    [Fact]
+    public Task TrimInHandleScrubOnAudioStillPreviewsTheSound() => WithPlayer(async (vm, mpv, files) =>
+    {
+        await OpenAndLoad(vm, mpv, files[2]);
+        vm.Duration = 10;
+        vm.ToggleTrimModeCommand.Execute(null);
+
+        vm.BeginSeek();
+        vm.TrimInSec = 2;
+        vm.LiveSeek(2, previewAudio: true);
+
+        await Until(() => mpv.SeekCount >= 1);
+        Assert.Equal(new[] { new SeekCall(2, "absolute") }, mpv.Seeks);
+    });
 
     [Fact]
     public Task ClickOnVideoSeekBarSendsExactlyOneSeek() => WithPlayer(async (vm, mpv, files) =>
@@ -445,8 +486,11 @@ public sealed class PlaybackSeekTests
         private readonly ConcurrentQueue<SeekCall> seeks = new();
         private int seeksWhileIdle;
         private volatile bool idle;
+        private double? demuxerOffset;
 
         public ConcurrentQueue<string> Loads { get; } = new();
+        public ConcurrentQueue<double?> DemuxerOffsets { get; } = new();
+        public double?[] DemuxerOffsetAtLoads => DemuxerOffsets.ToArray();
         public SeekCall[] Seeks => seeks.ToArray();
         public int SeekCount => seeks.Count;
         public int SeeksWhileIdle => Volatile.Read(ref seeksWhileIdle);
@@ -471,6 +515,10 @@ public sealed class PlaybackSeekTests
                             case "loadfile":
                                 idle = false;
                                 Loads.Enqueue(command[1].GetString()!);
+                                DemuxerOffsets.Enqueue(demuxerOffset);
+                                break;
+                            case "set_property" when command[1].GetString() == "hr-seek-demuxer-offset":
+                                demuxerOffset = command[2].GetDouble();
                                 break;
                             case "seek":
                                 if (idle) Interlocked.Increment(ref seeksWhileIdle);
