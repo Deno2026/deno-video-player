@@ -37,6 +37,98 @@ public sealed class PlaybackSeekTests
     });
 
     [Fact]
+    public Task AudioSeekFadesTheOldSoundOutBeforeSeekingAndFadesInAtTheTarget() => WithPlayer(async (vm, mpv, files) =>
+    {
+        await OpenAndLoad(vm, mpv, files[2]);
+        await mpv.TimePosAsync(10);
+        await Task.Delay(50, TestContext.Current.CancellationToken);
+        var before = mpv.Calls.Count;
+        var drag = new SeekDragController(vm);
+
+        drag.Press(30);
+        drag.End(30);
+        await Until(() => mpv.SeekCount >= 1);
+        await Task.Delay(100, TestContext.Current.CancellationToken);
+
+        var calls = mpv.Calls.Skip(before).ToArray();
+        Assert.Equal(new[] { "af-command", "af", "seek" }, calls.Select(call => call.Kind));
+        Assert.Equal("30", calls[2].Detail);
+        Assert.True(Stopwatch.GetElapsedTime(calls[0].At, calls[2].At) >= TimeSpan.FromMilliseconds(250));
+        Assert.Equal(new[] { new SeekCall(30, "absolute") }, mpv.Seeks);
+    });
+
+    [Fact]
+    public Task RapidAudioArrowSeeksBecomeOneFadedSeekToTheSummedTarget() => WithPlayer(async (vm, mpv, files) =>
+    {
+        await OpenAndLoad(vm, mpv, files[2]);
+        await mpv.PropertyAsync("duration", 100);
+        await mpv.TimePosAsync(10);
+        await Until(() => vm.Duration == 100);
+        var before = mpv.Calls.Count;
+
+        vm.Seek5ForwardCommand.Execute(null);
+        vm.Seek5ForwardCommand.Execute(null);
+        vm.Seek5ForwardCommand.Execute(null);
+        await Until(() => mpv.SeekCount >= 1);
+        await Task.Delay(150, TestContext.Current.CancellationToken);
+
+        Assert.Single(mpv.Seeks);
+        Assert.InRange(mpv.Seeks[0].Value, 25, 25.5);
+        Assert.Single(mpv.Calls.Skip(before), call => call.Kind == "af-command");
+    });
+
+    [Fact]
+    public Task OldPositionUpdatesDoNotPullTheAudioTimeLabelBackWhileTheSeekIsDeferred() => WithPlayer(async (vm, mpv, files) =>
+    {
+        await OpenAndLoad(vm, mpv, files[2]);
+        await mpv.PropertyAsync("duration", 100);
+        await mpv.TimePosAsync(10);
+        await Until(() => vm.Duration == 100 && vm.TimePos == 10);
+
+        vm.Seek5ForwardCommand.Execute(null);
+        Assert.InRange(vm.TimePos, 15, 15.5);
+        await mpv.TimePosAsync(10.1);
+        await Task.Delay(150, TestContext.Current.CancellationToken);
+
+        Assert.InRange(vm.TimePos, 15, 15.5);
+    });
+
+    [Fact]
+    public Task PausedAudioSeekGoesStraightToTheTarget() => WithPlayer(async (vm, mpv, files) =>
+    {
+        await OpenAndLoad(vm, mpv, files[2]);
+        await mpv.EmitAsync("""{"event":"property-change","id":1,"name":"pause","data":true}""");
+        await Until(() => vm.IsPaused);
+        var before = mpv.Calls.Count;
+        var requested = Stopwatch.GetTimestamp();
+        var drag = new SeekDragController(vm);
+
+        drag.Press(40);
+        drag.End(40);
+        await Until(() => mpv.SeekCount >= 1);
+
+        Assert.True(Stopwatch.GetElapsedTime(requested) < TimeSpan.FromMilliseconds(150));
+        Assert.Equal(new[] { "af", "seek" }, mpv.Calls.Skip(before).Select(call => call.Kind));
+    });
+
+    [Fact]
+    public Task VideoSeeksStayImmediateWithoutAnAudioFilter() => WithPlayer(async (vm, mpv, files) =>
+    {
+        var before = mpv.Calls.Count;
+        await OpenAndLoad(vm, mpv, files[0]);
+        Assert.Contains(mpv.Calls.Skip(before), call => call.Kind == "af" && call.Detail == "");
+        var requested = Stopwatch.GetTimestamp();
+        var drag = new SeekDragController(vm);
+
+        drag.Press(30);
+        drag.End(30);
+        await Until(() => mpv.SeekCount >= 1);
+
+        Assert.True(Stopwatch.GetElapsedTime(requested) < TimeSpan.FromMilliseconds(150));
+        Assert.DoesNotContain(mpv.Calls.Skip(before), call => call.Kind == "af-command");
+    });
+
+    [Fact]
     public Task ForwardSeekDuringDeferredEofKeepsTheAutoAdvance() => WithPlayer(async (vm, mpv, files) =>
     {
         vm.OpenPath(files[0]);
@@ -476,6 +568,7 @@ public sealed class PlaybackSeekTests
     private static object? Invoke(object target, string name, params object?[] args) => target.GetType().GetMethod(name, Private)!.Invoke(target, args);
 
     private sealed record SeekCall(double Value, string Mode);
+    private sealed record MpvCall(long At, string Kind, string Detail);
 
     private sealed class FakeMpv : IDisposable
     {
@@ -489,6 +582,7 @@ public sealed class PlaybackSeekTests
         private double? demuxerOffset;
 
         public ConcurrentQueue<string> Loads { get; } = new();
+        public ConcurrentQueue<MpvCall> Calls { get; } = new();
         public ConcurrentQueue<double?> DemuxerOffsets { get; } = new();
         public double?[] DemuxerOffsetAtLoads => DemuxerOffsets.ToArray();
         public SeekCall[] Seeks => seeks.ToArray();
@@ -520,9 +614,17 @@ public sealed class PlaybackSeekTests
                             case "set_property" when command[1].GetString() == "hr-seek-demuxer-offset":
                                 demuxerOffset = command[2].GetDouble();
                                 break;
+                            case "set_property" when command[1].GetString() == "af":
+                                Calls.Enqueue(new MpvCall(Stopwatch.GetTimestamp(), "af", command[2].GetString()!));
+                                break;
+                            case "af-command":
+                                Calls.Enqueue(new MpvCall(Stopwatch.GetTimestamp(), "af-command", command[3].GetString()!));
+                                break;
                             case "seek":
                                 if (idle) Interlocked.Increment(ref seeksWhileIdle);
                                 seeks.Enqueue(new SeekCall(command[1].GetDouble(), command[2].GetString()!));
+                                Calls.Enqueue(new MpvCall(Stopwatch.GetTimestamp(), "seek",
+                                    command[1].GetDouble().ToString(CultureInfo.InvariantCulture)));
                                 break;
                         }
                         if (json.RootElement.TryGetProperty("request_id", out var id))

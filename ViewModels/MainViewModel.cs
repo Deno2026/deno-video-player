@@ -1,5 +1,6 @@
 using System.Collections.ObjectModel;
 using System.ComponentModel;
+using System.Diagnostics;
 using System.IO;
 using System.Runtime.CompilerServices;
 using System.Text.Json;
@@ -16,6 +17,7 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
 {
     private readonly MpvProcessService _mpvProc;
     private readonly MpvIpcClient _ipc = new();
+    private readonly AudioSeekFader _audioSeek;
     private readonly PlaylistService _playlistSvc = new();
     private readonly SettingsService _settingsSvc = new();
     private readonly System.Windows.Threading.Dispatcher _ui;
@@ -47,6 +49,10 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
         _mpvProc = mpvProc;
         _ui = Application.Current?.Dispatcher
             ?? System.Windows.Threading.Dispatcher.CurrentDispatcher;
+        _audioSeek = new AudioSeekFader(
+            commands => _ipc.TrySendBatchAsync(commands),
+            EstimatedPlaybackPosition,
+            () => _speed);
         Settings = (startupSettings ?? _settingsSvc.Load()).Normalize();
         _volume = Settings.Volume;
         _muted = Settings.Muted;
@@ -1622,6 +1628,7 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
         SetLocalizedStatus("LoadingStatus");
         IsAtEnd = false;
         _pendingStartSec = startAtSec;
+        _audioSeek.Load(media.Kind, startAtSec);
         // MP3 exact seek이 13~38ms의 엉뚱한 오디오로 시작하는 것을 막는다 (ao=pcm 캡처로 실측).
         // 영상은 키프레임 직후 seek마다 GOP 전체를 다시 디코딩해 느려지므로 0으로 둔다.
         _ = _ipc.SendAsync("set_property", "hr-seek-demuxer-offset", media.Kind == MediaKind.Audio ? 0.25 : 0.0);
@@ -1699,6 +1706,13 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
                 SeekTrimPreviewToIn();
                 return;
             }
+        }
+        if (CurrentMedia.Kind == MediaKind.Audio)
+        {
+            var target = Math.Max(0, (_audioSeek.Target ?? EstimatedPlaybackPosition()) + delta);
+            TimePos = Duration > 0 ? Math.Min(target, Duration) : target;
+            _audioSeek.Seek(target, _isPaused);
+            return;
         }
         _ = _ipc.SeekRelative(delta);
     }
@@ -1848,7 +1862,23 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
             _pendingStartSec = seconds;
             return;
         }
+        if (CurrentMedia?.Kind == MediaKind.Audio)
+        {
+            _audioSeek.Seek(seconds, _isPaused);
+            return;
+        }
         _ = _ipc.SeekAbsolute(seconds);
+    }
+
+    private double EstimatedPlaybackPosition()
+    {
+        lock (_timePosGate)
+        {
+            if (_rawTimePosStamp == 0) return TimePos;
+            return _isPaused
+                ? _rawTimePos
+                : _rawTimePos + Stopwatch.GetElapsedTime(_rawTimePosStamp).TotalSeconds * _speed;
+        }
     }
 
     // mpv 이벤트가 매 frame (60Hz+) 옴 → UI 스레드 dispatch 폭주를 막아 키 입력 응답성 확보
@@ -1856,10 +1886,21 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
     private JsonElement? _trailingTimePos;
     private bool _trailingTimePosScheduled;
     private readonly object _timePosGate = new();
+    // 표시용 throttle과 별개로, mpv가 보낸 마지막 time-pos와 그 도착 시각. 오디오 seek 페이드 시점 계산에 쓴다.
+    private double _rawTimePos;
+    private long _rawTimePosStamp;
     private string? _activeMpvPath;
 
     private void OnMpvPropertyChanged(string name, JsonElement? value)
     {
+        if (name == "time-pos" && TryGetDouble(value, out var rawPos))
+        {
+            lock (_timePosGate)
+            {
+                _rawTimePos = rawPos;
+                _rawTimePosStamp = Stopwatch.GetTimestamp();
+            }
+        }
         // throttle을 dispatcher 진입 전에 — 큐 자체를 비움. 창 안에서 버려진 마지막 값은 창이 끝날 때 한 번 반영한다
         // (일시정지 중에는 seek 뒤 time-pos가 한 번만 오므로 첫 값만 남기면 시간 표시가 어긋난다).
         if (name == "time-pos")
@@ -1916,7 +1957,7 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
         switch (name)
         {
             case "time-pos":
-                if (!Seeking && TryGetDouble(value, out var t))
+                if (!Seeking && !_audioSeek.IsBusy && TryGetDouble(value, out var t))
                     TimePos = t;
                 break;
             case "duration":
@@ -2479,6 +2520,7 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
 
     public void Dispose()
     {
+        _audioSeek.Cancel();
         CancelPendingPlaylist();
         try { _lifetimeCts.Cancel(); } catch { }
         LocalizationService.LanguageChanged -= OnLanguageChanged;
