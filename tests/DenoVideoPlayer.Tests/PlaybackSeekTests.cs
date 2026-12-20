@@ -143,10 +143,102 @@ public sealed class PlaybackSeekTests
         vm.OpenPath(second);
         await mpv.LoadedAsync(second);
         await Until(() => vm.State == PlayerState.Playing && vm.CurrentMedia!.FullPath == second);
+        var before = mpv.Calls.Count;
         vm.Seek5ForwardCommand.Execute(null);
         await Until(() => mpv.SeekCount >= 1);
 
         Assert.InRange(mpv.Seeks[0].Value, 5, 5.2);
+        var fadeOut = mpv.Calls.Skip(before).First(call => call.Kind == "af-command").Detail;
+        var fadeAt = double.Parse(
+            System.Text.RegularExpressions.Regex.Match(fadeOut, @"lt\(t,([0-9.]+)\)").Groups[1].Value,
+            CultureInfo.InvariantCulture);
+        Assert.InRange(fadeAt, 0, 1);
+    });
+
+    [Fact]
+    public Task KeysDuringAnEndReloadStayInsideTheFile() => WithPlayer(async (vm, mpv, files) =>
+    {
+        await OpenAndLoad(vm, mpv, files[2]);
+        await mpv.PropertyAsync("duration", 100);
+        await Until(() => vm.Duration == 100);
+        await mpv.EndOfFileAsync();
+        await Until(() => vm.IsAtEnd);
+
+        vm.Seek5BackwardCommand.Execute(null);
+        vm.Seek30ForwardCommand.Execute(null);
+        vm.Seek5BackwardCommand.Execute(null);
+        await Until(() => mpv.Loads.Count == 2);
+        await mpv.LoadedAsync(files[2]);
+        await Until(() => mpv.SeekCount >= 1);
+        await Task.Delay(100, TestContext.Current.CancellationToken);
+
+        Assert.Equal(new[] { new SeekCall(95, "absolute") }, mpv.Seeks);
+    });
+
+    [Fact]
+    public Task EndReloadRetargetedToTheStartReplacesTheEarlierFade() => WithPlayer(async (vm, mpv, files) =>
+    {
+        await OpenAndLoad(vm, mpv, files[2]);
+        await mpv.PropertyAsync("duration", 100);
+        await Until(() => vm.Duration == 100);
+        await mpv.EndOfFileAsync();
+        await Until(() => vm.IsAtEnd);
+        var before = mpv.Calls.Count;
+        var drag = new SeekDragController(vm);
+
+        drag.Press(0.3);
+        drag.End(0.3);
+        vm.Seek5BackwardCommand.Execute(null);
+        await Until(() => mpv.Loads.Count == 2);
+        await mpv.LoadedAsync(files[2]);
+        await Until(() => mpv.SeekCount >= 1);
+        await Task.Delay(100, TestContext.Current.CancellationToken);
+
+        var filters = mpv.Calls.Skip(before).Where(call => call.Kind == "af").Select(call => call.Detail).ToArray();
+        Assert.Equal(2, filters.Length);
+        Assert.NotEqual(filters[0], filters[1]);
+        Assert.Equal(new[] { new SeekCall(0, "absolute") }, mpv.Seeks);
+    });
+
+    [Fact]
+    public Task TurningOnOneTrackRepeatWhilePlayingSwapsTheFilterThroughAFadedSeek() => WithPlayer(async (vm, mpv, files) =>
+    {
+        await OpenAndLoad(vm, mpv, files[2]);
+        await mpv.TimePosAsync(10);
+        await Until(() => vm.TimePos == 10);
+        var drag = new SeekDragController(vm);
+        drag.Press(0.3);
+        drag.End(0.3);
+        await Until(() => mpv.SeekCount >= 1);
+        await mpv.TimePosAsync(0.35);
+        await Task.Delay(300, TestContext.Current.CancellationToken);
+        var before = mpv.Calls.Count;
+
+        vm.Repeat = RepeatMode.RepeatOne;
+        await Until(() => mpv.SeekCount >= 2);
+        await Task.Delay(50, TestContext.Current.CancellationToken);
+
+        Assert.Equal(new[] { "af-command", "af", "seek" }, mpv.Calls.Skip(before).Select(call => call.Kind));
+    });
+
+    [Fact]
+    public Task EnteringTrimModeAtTheStartDropsAFadeInThatEveryLoopWouldMute() => WithPlayer(async (vm, mpv, files) =>
+    {
+        await OpenAndLoad(vm, mpv, files[2]);
+        var neutral = mpv.Calls.Last(call => call.Kind == "af").Detail;
+        await mpv.EmitAsync("""{"event":"property-change","id":1,"name":"pause","data":true}""");
+        await Until(() => vm.IsPaused);
+        var drag = new SeekDragController(vm);
+        drag.Press(0.3);
+        drag.End(0.3);
+        await Until(() => mpv.SeekCount >= 1);
+        Assert.NotEqual(neutral, mpv.Calls.Last(call => call.Kind == "af").Detail);
+
+        vm.Duration = 10;
+        vm.ToggleTrimModeCommand.Execute(null);
+        await Task.Delay(100, TestContext.Current.CancellationToken);
+
+        Assert.Equal(neutral, mpv.Calls.Last(call => call.Kind == "af").Detail);
     });
 
     [Fact]
@@ -157,6 +249,7 @@ public sealed class PlaybackSeekTests
         await Until(() => vm.Duration == 100);
         await mpv.EndOfFileAsync();
         await Until(() => vm.IsAtEnd);
+        var before = mpv.Calls.Count;
 
         vm.Seek5BackwardCommand.Execute(null);
         vm.Seek5BackwardCommand.Execute(null);
@@ -165,9 +258,11 @@ public sealed class PlaybackSeekTests
         await Until(() => mpv.SeekCount >= 1);
         await Task.Delay(100, TestContext.Current.CancellationToken);
 
-        var calls = mpv.Calls.ToArray();
+        var calls = mpv.Calls.Skip(before).ToArray();
+        var filters = calls.Where(call => call.Kind == "af").Select(call => call.Detail).ToArray();
+        Assert.Equal(2, filters.Length);
+        Assert.NotEqual(filters[0], filters[1]);
         Assert.Equal(new[] { "af", "seek" }, calls[^2..].Select(call => call.Kind));
-        Assert.Equal("90", calls[^1].Detail);
         Assert.Equal(new[] { new SeekCall(90, "absolute") }, mpv.Seeks);
     });
 

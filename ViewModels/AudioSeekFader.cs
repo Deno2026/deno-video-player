@@ -19,10 +19,12 @@ internal sealed class AudioSeekFader
     // 새 위치의 time-pos가 올 때까지 옛 위치 time-pos가 시크바를 되돌리지 않게 막는 시간.
     private static readonly TimeSpan SettleWindow = TimeSpan.FromMilliseconds(250);
     // mpv는 seek마다 필터를 새로 만든다. 새 필터가 seek 직후(목표보다 0.25초 앞부터 디코드)에 만들어졌을 때만 페이드인하고,
-    // 한 곡 반복이 파일 처음으로 돌아가며 만든 필터는 그대로 둔다. 한 곡 반복 중 목표가 파일 처음에 가까우면 둘을 구분할 수 없어
-    // 페이드인하지 않는다 — 구분하지 못하면 매 반복마다 처음 몇백 ms가 무음이 된다.
+    // 반복 재생(한 곡 반복은 0, 구간 반복은 IN)으로 되돌아가며 만든 필터는 그대로 둔다. 되돌아간 지점의 디코드 시작이 이 창에
+    // 들어올 수 있으면 둘을 구분할 수 없어 페이드인하지 않는다 — 구분하지 못하면 매 반복마다 목표 전까지가 무음이 된다.
     private const double FadeInStartWindow = 0.4;
-    private const double MinLoopSafeFadeInTarget = 0.5;
+    // 반복으로 w에 돌아갈 때 디코드가 시작될 수 있는 범위: w보다 0.25초 앞(hr-seek-demuxer-offset)에서 한 프레임 더 앞까지.
+    private const double LoopDecodeLeadMin = 0.24;
+    private const double LoopDecodeLeadMax = 0.36;
     private const string Label = "denofade";
 
     private readonly record struct FadeIn(double Target, double Length);
@@ -30,7 +32,7 @@ internal sealed class AudioSeekFader
     private readonly Func<object[][], Task<bool>> _send;
     private readonly Func<double> _playbackPosition;
     private readonly Func<double> _speed;
-    private readonly Func<bool> _loopsCurrentFile;
+    private readonly Func<IReadOnlyList<double>> _loopRestarts;
     private readonly Stopwatch _clock = Stopwatch.StartNew();
     private bool _active;
     private double? _pendingTarget;
@@ -43,12 +45,12 @@ internal sealed class AudioSeekFader
         Func<object[][], Task<bool>> send,
         Func<double> playbackPosition,
         Func<double> speed,
-        Func<bool> loopsCurrentFile)
+        Func<IReadOnlyList<double>> loopRestarts)
     {
         _send = send;
         _playbackPosition = playbackPosition;
         _speed = speed;
-        _loopsCurrentFile = loopsCurrentFile;
+        _loopRestarts = loopRestarts;
     }
 
     /// <summary>요청한 seek가 아직 mpv에 가지 않았거나 막 보내져 옛 위치 time-pos를 무시해야 하는 동안 true.</summary>
@@ -114,12 +116,18 @@ internal sealed class AudioSeekFader
         return pending;
     }
 
-    /// <summary>한 곡 반복이 켜졌을 때, 파일 처음 근처로 걸어 둔 페이드인이 반복마다 무음을 만들지 않게 지운다.</summary>
-    public void LoopModeChanged()
+    /// <summary>반복 설정이 바뀌어 걸어 둔 페이드인이 반복마다 무음을 만들 수 있게 되면 필터를 바꾼다.
+    /// 소리가 나는 중에 필터를 바로 바꾸면 그 순간 튀므로, 지금 재생이 이어질 지점으로 페이드 seek를 한 번 해서 바꾼다.</summary>
+    public void LoopModeChanged(bool paused)
     {
-        if (!_active || _fadeIn is not { } fadeIn || FadeInFor(fadeIn.Target) is not null) return;
-        _fadeIn = null;
-        _ = _send([["set_property", "af", Filter(null)]]);
+        if (!_active || _pendingTarget is not null || _fadeIn is not { } fadeIn || FadeInFor(fadeIn.Target) is not null) return;
+        if (paused)
+        {
+            _fadeIn = null;
+            _ = _send([["set_property", "af", Filter(null)]]);
+            return;
+        }
+        Seek(_playbackPosition() + (FadeOutLead.TotalSeconds + FadeSeconds) * Speed(), paused: false);
     }
 
     public void Cancel()
@@ -141,21 +149,32 @@ internal sealed class AudioSeekFader
     {
         _fadeIn = FadeInFor(target);
         _settledAt = _clock.Elapsed + SettleWindow;
-        _ = SendCommitAsync([["set_property", "af", Filter(_fadeIn)], ["seek", target, "absolute", "exact"]]);
+        _ = SendCommitAsync(_generation, [["set_property", "af", Filter(_fadeIn)], ["seek", target, "absolute", "exact"]]);
     }
 
-    // 줄이기는 이미 걸렸으므로 이 묶음이 가지 않으면 옛 소리가 0으로 남는다. 쓰기가 실패하면 한 번 더 보낸다
+    // 줄이기는 이미 걸렸으므로 이 묶음이 가지 않으면 옛 소리가 0으로 남는다. 쓰기가 실패하면 다시 보내되,
+    // 그 사이 다른 파일을 열었거나 새 seek가 시작됐으면 옛 묶음을 보내지 않는다
     // (연결이 끊긴 경우는 복구 경로가 파일을 다시 열며 필터를 새로 건다).
-    private async Task SendCommitAsync(object[][] batch)
+    private async Task SendCommitAsync(int generation, object[][] batch)
     {
-        if (await _send(batch).ConfigureAwait(true)) return;
-        await _send(batch).ConfigureAwait(true);
+        for (var attempt = 0; attempt < 3 && generation == _generation; attempt++)
+        {
+            if (await _send(batch).ConfigureAwait(true)) return;
+        }
     }
 
-    private FadeIn? FadeInFor(double target) =>
-        target >= MinLoopSafeFadeInTarget || !_loopsCurrentFile()
-            ? new FadeIn(target, FadeSeconds * Speed())
-            : null;
+    private FadeIn? FadeInFor(double target)
+    {
+        foreach (var restart in _loopRestarts())
+        {
+            // 반복이 바로 이 위치로 돌아오면 돌아올 때마다 같은 페이드인이 걸리는 게 맞다.
+            if (Math.Abs(restart - target) < 0.001) continue;
+            var earliest = Math.Max(0, restart - LoopDecodeLeadMax);
+            var latest = Math.Max(0, restart - LoopDecodeLeadMin);
+            if (latest >= target - FadeInStartWindow && earliest <= target + 0.01) return null;
+        }
+        return new FadeIn(target, FadeSeconds * Speed());
+    }
 
     private double Speed() => Math.Max(_speed(), 0.01);
 

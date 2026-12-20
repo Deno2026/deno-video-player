@@ -53,7 +53,7 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
             commands => _ipc.TrySendBatchAsync(commands),
             EstimatedPlaybackPosition,
             () => _speed,
-            () => _repeat == RepeatMode.RepeatOne);
+            LoopRestartPositions);
         Settings = (startupSettings ?? _settingsSvc.Load()).Normalize();
         _volume = Settings.Volume;
         _muted = Settings.Muted;
@@ -807,7 +807,7 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
         {
             if (!Set(ref _repeat, value)) return;
             Settings.RepeatMode = (int)value;
-            _audioSeek.LoopModeChanged();
+            _audioSeek.LoopModeChanged(_isPaused);
             Raise(nameof(RepeatGlyph));
             Raise(nameof(RepeatTooltip));
             Raise(nameof(IsRepeatActive));
@@ -987,6 +987,7 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
         var inS = _trimInSec!.Value;
         var outS = _trimOutSec!.Value;
         _ = _ipc.SetAbLoop(inS, outS);
+        _audioSeek.LoopModeChanged(_isPaused);
         // IN 핸들 드래그 중에는 드래그가 던지는 live seek가 위치를 맡는다 — 핸들이 움직일 때마다 seek하면 throttle을 우회한다.
         if (!Seeking && (TimePos < inS || TimePos >= outS))
             SeekTrimPreviewToIn();
@@ -1630,8 +1631,12 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
         SetLocalizedStatus("LoadingStatus");
         IsAtEnd = false;
         _pendingStartSec = startAtSec;
-        // 이전 파일(또는 이전 mpv)의 time-pos로 새 파일의 상대 seek 기준을 잡지 않는다.
-        lock (_timePosGate) _rawTimePosStamp = 0;
+        // 이전 파일(또는 이전 mpv)의 time-pos로 새 파일의 상대 seek 기준을 잡지 않는다. 첫 time-pos 전에는 시작 위치를 쓴다.
+        lock (_timePosGate)
+        {
+            _rawTimePos = startAtSec ?? 0;
+            _rawTimePosStamp = 0;
+        }
         _audioSeek.Load(media.Kind, startAtSec);
         // MP3 exact seek이 13~38ms의 엉뚱한 오디오로 시작하는 것을 막는다 (ao=pcm 캡처로 실측).
         // 영상은 키프레임 직후 seek마다 GOP 전체를 다시 디코딩해 느려지므로 0으로 둔다.
@@ -1698,7 +1703,9 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
         }
         if (_pendingStartSec is { } pendingStart)
         {
-            SeekAbsoluteTo(Math.Max(0, pendingStart + delta));
+            var reloadTarget = pendingStart + delta;
+            if (Duration > 0) reloadTarget = Math.Min(reloadTarget, Duration);
+            SeekAbsoluteTo(Math.Max(0, reloadTarget));
             return;
         }
         // 편집 모드 미리듣기 구간을 벗어나는 seek는 구간 시작(IN)으로 보낸다.
@@ -1876,11 +1883,21 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
         _ = _ipc.SeekAbsolute(seconds);
     }
 
+    // mpv가 혼자 되돌아가는 위치. 한 곡 반복은 파일 처음, 편집 모드 구간 반복은 IN.
+    private IReadOnlyList<double> LoopRestartPositions()
+    {
+        var restarts = new List<double>(2);
+        if (_repeat == RepeatMode.RepeatOne) restarts.Add(0);
+        if (IsTrimMode && HasTrimRange) restarts.Add(_trimInSec!.Value);
+        return restarts;
+    }
+
     private double EstimatedPlaybackPosition()
     {
         lock (_timePosGate)
         {
-            if (_rawTimePosStamp == 0) return TimePos;
+            // TimePos는 seek 요청 때 목표로 먼저 바뀌므로 재생 위치 대신 쓰면 페이드 시점이 목표 뒤로 밀린다.
+            if (_rawTimePosStamp == 0) return _rawTimePos;
             return _isPaused
                 ? _rawTimePos
                 : _rawTimePos + Stopwatch.GetElapsedTime(_rawTimePosStamp).TotalSeconds * _speed;
@@ -2052,12 +2069,9 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
                 _pendingStartSec = null;
                 if (IsTrimMode && HasTrimRange)
                     _ = _ipc.SetAbLoop(_trimInSec!.Value, _trimOutSec!.Value);
-                // 다시 여는 사이 목표가 바뀌었을 수 있으니 페이드인도 마지막 목표에 맞춰 seek와 함께 다시 건다.
-                if (startAt > 0)
-                {
-                    if (CurrentMedia.Kind == MediaKind.Audio) _audioSeek.SeekNow(startAt);
-                    else _ = _ipc.SeekAbsolute(startAt);
-                }
+                // 다시 여는 사이 목표가 바뀌었을 수 있으니(0으로 바뀐 경우 포함) 페이드인도 마지막 목표에 맞춰 seek와 함께 다시 건다.
+                if (CurrentMedia.Kind == MediaKind.Audio) _audioSeek.SeekNow(startAt);
+                else if (startAt > 0) _ = _ipc.SeekAbsolute(startAt);
             }
         });
     }
