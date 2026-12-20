@@ -53,7 +53,8 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
             commands => _ipc.TrySendBatchAsync(commands),
             EstimatedPlaybackPosition,
             () => _speed,
-            LoopRestartPositions);
+            LoopRestartPositions,
+            LoopPlaybackEnd);
         Settings = (startupSettings ?? _settingsSvc.Load()).Normalize();
         _volume = Settings.Volume;
         _muted = Settings.Muted;
@@ -1884,6 +1885,7 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
     }
 
     // mpv가 혼자 되돌아가는 위치. 한 곡 반복은 파일 처음, 편집 모드 구간 반복은 IN.
+    // 구간 반복이 켜져 있으면 OUT에서 그쪽이 먼저 돌아가므로 마지막에 둔다.
     private IReadOnlyList<double> LoopRestartPositions()
     {
         var restarts = new List<double>(2);
@@ -1891,6 +1893,10 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
         if (IsTrimMode && HasTrimRange) restarts.Add(_trimInSec!.Value);
         return restarts;
     }
+
+    // 반복 재생이 되돌아가기 직전 위치. 구간 반복이면 OUT, 아니면 곡 끝.
+    private double? LoopPlaybackEnd() =>
+        IsTrimMode && HasTrimRange ? _trimOutSec : Duration > 0 ? Duration : null;
 
     private double EstimatedPlaybackPosition()
     {

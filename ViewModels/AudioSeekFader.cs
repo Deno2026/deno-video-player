@@ -33,6 +33,7 @@ internal sealed class AudioSeekFader
     private readonly Func<double> _playbackPosition;
     private readonly Func<double> _speed;
     private readonly Func<IReadOnlyList<double>> _loopRestarts;
+    private readonly Func<double?> _playbackEnd;
     private readonly Stopwatch _clock = Stopwatch.StartNew();
     private bool _active;
     private double? _pendingTarget;
@@ -45,12 +46,14 @@ internal sealed class AudioSeekFader
         Func<object[][], Task<bool>> send,
         Func<double> playbackPosition,
         Func<double> speed,
-        Func<IReadOnlyList<double>> loopRestarts)
+        Func<IReadOnlyList<double>> loopRestarts,
+        Func<double?> playbackEnd)
     {
         _send = send;
         _playbackPosition = playbackPosition;
         _speed = speed;
         _loopRestarts = loopRestarts;
+        _playbackEnd = playbackEnd;
     }
 
     /// <summary>요청한 seek가 아직 mpv에 가지 않았거나 막 보내져 옛 위치 time-pos를 무시해야 하는 동안 true.</summary>
@@ -94,6 +97,7 @@ internal sealed class AudioSeekFader
         var length = FadeSeconds * speed;
         var fadeOut = Invariant($"if(lt(t,{fadeAt}),1,max(0,1-(t-{fadeAt})/{length}))");
         var expression = _fadeIn is { } fadeIn ? $"min({FadeInExpression(fadeIn)},{fadeOut})" : fadeOut;
+        _generation++;
         _pendingTarget = target;
         _ = _send([["af-command", Label, "volume", expression]]);
         _ = CommitAfterFadeOutAsync(_generation, FadeOutLead + TimeSpan.FromSeconds(FadeSeconds + 0.005));
@@ -127,7 +131,11 @@ internal sealed class AudioSeekFader
             _ = _send([["set_property", "af", Filter(null)]]);
             return;
         }
-        Seek(_playbackPosition() + (FadeOutLead.TotalSeconds + FadeSeconds) * Speed(), paused: false);
+        var target = _playbackPosition() + (FadeOutLead.TotalSeconds + FadeSeconds) * Speed();
+        // 필터를 바꾸기 전에 재생이 곡 끝이나 구간 끝에 닿으면, 어차피 돌아갈 반복 시작점으로 페이드 seek한다.
+        var restarts = _loopRestarts();
+        if (_playbackEnd() is { } end && target >= end && restarts.Count > 0) target = restarts[^1];
+        Seek(target, paused: false);
     }
 
     public void Cancel()
@@ -147,9 +155,11 @@ internal sealed class AudioSeekFader
     // 필터 교체는 그 순간 출력을 끊으므로 옛 소리가 이미 0이 된 뒤에만 한다. seek와 같은 쓰기로 보내 순서를 지킨다.
     private void Commit(double target)
     {
+        // 앞선 commit의 재전송이 이 seek를 덮어쓰지 않도록 세대를 넘긴다.
+        var generation = ++_generation;
         _fadeIn = FadeInFor(target);
         _settledAt = _clock.Elapsed + SettleWindow;
-        _ = SendCommitAsync(_generation, [["set_property", "af", Filter(_fadeIn)], ["seek", target, "absolute", "exact"]]);
+        _ = SendCommitAsync(generation, [["set_property", "af", Filter(_fadeIn)], ["seek", target, "absolute", "exact"]]);
     }
 
     // 줄이기는 이미 걸렸으므로 이 묶음이 가지 않으면 옛 소리가 0으로 남는다. 쓰기가 실패하면 다시 보내되,

@@ -222,6 +222,27 @@ public sealed class PlaybackSeekTests
     });
 
     [Fact]
+    public Task FilterSwapRightBeforeTheLoopEndGoesToTheLoopStartInsteadOfPastTheEnd() => WithPlayer(async (vm, mpv, files) =>
+    {
+        await OpenAndLoad(vm, mpv, files[2]);
+        await mpv.TimePosAsync(5);
+        await Until(() => vm.TimePos == 5);
+        var drag = new SeekDragController(vm);
+        drag.Press(0.3);
+        drag.End(0.3);
+        await Until(() => mpv.SeekCount >= 1);
+        await mpv.PropertyAsync("duration", 10);
+        await mpv.TimePosAsync(9.9);
+        await Task.Delay(300, TestContext.Current.CancellationToken);
+
+        vm.ToggleTrimModeCommand.Execute(null);
+        await Until(() => mpv.SeekCount >= 2);
+        await Task.Delay(50, TestContext.Current.CancellationToken);
+
+        Assert.Equal(0, mpv.Seeks[1].Value);
+    });
+
+    [Fact]
     public Task EnteringTrimModeAtTheStartDropsAFadeInThatEveryLoopWouldMute() => WithPlayer(async (vm, mpv, files) =>
     {
         await OpenAndLoad(vm, mpv, files[2]);
