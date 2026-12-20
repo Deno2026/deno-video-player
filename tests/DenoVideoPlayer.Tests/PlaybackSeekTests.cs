@@ -37,6 +37,27 @@ public sealed class PlaybackSeekTests
     });
 
     [Fact]
+    public Task PlayerAsksMpvToFadeAudioAcrossSeeks() => WithPlayer((vm, mpv, files) =>
+    {
+        Assert.Contains(("audio-seek-fade", "0.015"), mpv.SetProperties);
+        return Task.CompletedTask;
+    });
+
+    [Fact]
+    public Task MpvWithoutSeekFadeStillConnectsAndSeeks() => WithPlayer(async (vm, mpv, files) =>
+    {
+        await OpenAndLoad(vm, mpv, files[2]);
+        var drag = new SeekDragController(vm);
+
+        drag.Press(30);
+        drag.End(30);
+        await Until(() => mpv.SeekCount >= 1);
+
+        Assert.Equal(PlayerState.Playing, vm.State);
+        Assert.Equal(new[] { new SeekCall(30, "absolute") }, mpv.Seeks);
+    }, mpv => mpv.RejectedProperties.Add("audio-seek-fade"));
+
+    [Fact]
     public Task KeysDuringAnEndReloadStayInsideTheFile() => WithPlayer(async (vm, mpv, files) =>
     {
         await OpenAndLoad(vm, mpv, files[2]);
@@ -440,7 +461,7 @@ public sealed class PlaybackSeekTests
         await Until(() => Get(vm, "_pendingPlaylistMedia") is null);
     }
 
-    private static Task WithPlayer(Func<MainViewModel, FakeMpv, string[], Task> action)
+    private static Task WithPlayer(Func<MainViewModel, FakeMpv, string[], Task> action, Action<FakeMpv>? configure = null)
     {
         var completion = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var thread = new Thread(() =>
@@ -462,6 +483,7 @@ public sealed class PlaybackSeekTests
                     foreach (var file in files) File.WriteAllBytes(file, []);
                     using var engine = new MpvProcessService();
                     using var mpv = new FakeMpv(engine.PipeName);
+                    configure?.Invoke(mpv);
                     using var vm = new MainViewModel(engine, new AppSettings { RecentFiles = [], WindowMaximized = false });
                     Assert.True(await vm.ConnectIpcAsync());
                     await action(vm, mpv, files);
@@ -509,6 +531,8 @@ public sealed class PlaybackSeekTests
         private double? demuxerOffset;
 
         public ConcurrentQueue<string> Loads { get; } = new();
+        public ConcurrentQueue<(string Name, string Value)> SetProperties { get; } = new();
+        public HashSet<string> RejectedProperties { get; } = new();
         public ConcurrentQueue<double?> DemuxerOffsets { get; } = new();
         public double?[] DemuxerOffsetAtLoads => DemuxerOffsets.ToArray();
         public SeekCall[] Seeks => seeks.ToArray();
@@ -530,6 +554,12 @@ public sealed class PlaybackSeekTests
                     {
                         using var json = JsonDocument.Parse(line);
                         var command = json.RootElement.GetProperty("command");
+                        var rejected = false;
+                        if (command[0].GetString() == "set_property")
+                        {
+                            SetProperties.Enqueue((command[1].GetString()!, command[2].GetRawText()));
+                            rejected = RejectedProperties.Contains(command[1].GetString()!);
+                        }
                         switch (command[0].GetString())
                         {
                             case "loadfile":
@@ -546,7 +576,9 @@ public sealed class PlaybackSeekTests
                                 break;
                         }
                         if (json.RootElement.TryGetProperty("request_id", out var id))
-                            await EmitAsync($"{{\"request_id\":{id.GetInt64()},\"error\":\"success\",\"data\":0}}");
+                            await EmitAsync(rejected
+                                ? $"{{\"request_id\":{id.GetInt64()},\"error\":\"property not found\"}}"
+                                : $"{{\"request_id\":{id.GetInt64()},\"error\":\"success\",\"data\":0}}");
                     }
                 }
                 catch (Exception error) when (error is IOException or OperationCanceledException or ObjectDisposedException) { }

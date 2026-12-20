@@ -263,6 +263,13 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
             // 시작 시 mpv loop-file을 우리 Repeat 모드와 sync (settings에서 RepeatOne 복원된 경우 등)
             await _ipc.CommandAsync("set_property", "loop-file",
                 _repeat == RepeatMode.RepeatOne ? "inf" : "no");
+            // mpv는 탐색·반복·파일 전환 때 소리를 끊고 새 소리를 바로 붙여 틱 소리를 낸다. DENO 빌드 mpv는 출력 단계에서
+            // 15ms 페이드로 이어 붙인다. 일반 빌드는 이 옵션을 몰라 거절하지만 재생에는 영향이 없다.
+            try { await _ipc.CommandAsync("set_property", "audio-seek-fade", 0.015); }
+            catch (IOException ex) when (_ipc.IsConnected)
+            {
+                Services.AppLog.Info($"mpv without seek fade: {ex.Message}");
+            }
 
             await _ipc.ObserveProperty("time-pos");
             await _ipc.ObserveProperty("duration");
