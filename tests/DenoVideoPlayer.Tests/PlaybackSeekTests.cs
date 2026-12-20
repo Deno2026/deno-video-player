@@ -63,7 +63,7 @@ public sealed class PlaybackSeekTests
         await OpenAndLoad(vm, mpv, files[2]);
         await mpv.PropertyAsync("duration", 100);
         await mpv.TimePosAsync(10);
-        await Until(() => vm.Duration == 100);
+        await Until(() => vm.Duration == 100 && vm.TimePos == 10);
         var before = mpv.Calls.Count;
 
         vm.Seek5ForwardCommand.Execute(null);
@@ -91,6 +91,104 @@ public sealed class PlaybackSeekTests
         await Task.Delay(150, TestContext.Current.CancellationToken);
 
         Assert.InRange(vm.TimePos, 15, 15.5);
+    });
+
+    [Fact]
+    public Task AudioSeekRequestedJustBeforeTheEndReopensTheFileThereInsteadOfStopping() => WithPlayer(async (vm, mpv, files) =>
+    {
+        await OpenAndLoad(vm, mpv, files[2]);
+        await mpv.PropertyAsync("duration", 100);
+        await mpv.TimePosAsync(99.9);
+        await Until(() => vm.Duration == 100 && vm.TimePos == 99.9);
+
+        vm.Seek5BackwardCommand.Execute(null);
+        await mpv.EndOfFileAsync();
+        await Until(() => mpv.Loads.Count == 2);
+        await mpv.LoadedAsync(files[2]);
+        await Until(() => mpv.SeekCount >= 1);
+        await Task.Delay(100, TestContext.Current.CancellationToken);
+
+        Assert.Single(mpv.Seeks);
+        Assert.InRange(mpv.Seeks[0].Value, 94.9, 95.2);
+        Assert.Equal(0, mpv.SeeksWhileIdle);
+        Assert.False(vm.IsAtEnd);
+    });
+
+    [Fact]
+    public Task BackwardKeyAfterAForwardJumpPastTheEndLandsBeforeTheEnd() => WithPlayer(async (vm, mpv, files) =>
+    {
+        await OpenAndLoad(vm, mpv, files[2]);
+        await mpv.PropertyAsync("duration", 100);
+        await mpv.TimePosAsync(98);
+        await Until(() => vm.Duration == 100 && vm.TimePos == 98);
+
+        vm.Seek30ForwardCommand.Execute(null);
+        vm.Seek5BackwardCommand.Execute(null);
+        await Until(() => mpv.SeekCount >= 1);
+        await Task.Delay(100, TestContext.Current.CancellationToken);
+
+        Assert.Single(mpv.Seeks);
+        Assert.Equal(95, mpv.Seeks[0].Value);
+    });
+
+    [Fact]
+    public Task RelativeAudioSeekRightAfterSwitchingFilesStartsFromTheNewFile() => WithPlayer(async (vm, mpv, files) =>
+    {
+        var second = Path.Combine(Path.GetDirectoryName(files[2])!, "d.mp3");
+        File.WriteAllBytes(second, []);
+        await OpenAndLoad(vm, mpv, files[2]);
+        await mpv.TimePosAsync(60);
+        await Until(() => vm.TimePos == 60);
+
+        vm.OpenPath(second);
+        await mpv.LoadedAsync(second);
+        await Until(() => vm.State == PlayerState.Playing && vm.CurrentMedia!.FullPath == second);
+        vm.Seek5ForwardCommand.Execute(null);
+        await Until(() => mpv.SeekCount >= 1);
+
+        Assert.InRange(mpv.Seeks[0].Value, 5, 5.2);
+    });
+
+    [Fact]
+    public Task AudioReopenedAtTheEndFadesInAtTheLatestTargetEvenIfItChangedWhileLoading() => WithPlayer(async (vm, mpv, files) =>
+    {
+        await OpenAndLoad(vm, mpv, files[2]);
+        await mpv.PropertyAsync("duration", 100);
+        await Until(() => vm.Duration == 100);
+        await mpv.EndOfFileAsync();
+        await Until(() => vm.IsAtEnd);
+
+        vm.Seek5BackwardCommand.Execute(null);
+        vm.Seek5BackwardCommand.Execute(null);
+        await Until(() => mpv.Loads.Count == 2);
+        await mpv.LoadedAsync(files[2]);
+        await Until(() => mpv.SeekCount >= 1);
+        await Task.Delay(100, TestContext.Current.CancellationToken);
+
+        var calls = mpv.Calls.ToArray();
+        Assert.Equal(new[] { "af", "seek" }, calls[^2..].Select(call => call.Kind));
+        Assert.Equal("90", calls[^1].Detail);
+        Assert.Equal(new[] { new SeekCall(90, "absolute") }, mpv.Seeks);
+    });
+
+    [Fact]
+    public Task SeekNearTheStartFadesInUnlessOneTrackRepeatWouldReplayItsStart() => WithPlayer(async (vm, mpv, files) =>
+    {
+        await OpenAndLoad(vm, mpv, files[2]);
+        var neutral = mpv.Calls.Last(call => call.Kind == "af").Detail;
+        await mpv.EmitAsync("""{"event":"property-change","id":1,"name":"pause","data":true}""");
+        await Until(() => vm.IsPaused);
+        var drag = new SeekDragController(vm);
+
+        drag.Press(0.3);
+        drag.End(0.3);
+        await Until(() => mpv.SeekCount >= 1);
+        var nearStart = mpv.Calls.Last(call => call.Kind == "af").Detail;
+        vm.Repeat = RepeatMode.RepeatOne;
+        await Task.Delay(100, TestContext.Current.CancellationToken);
+
+        Assert.NotEqual(neutral, nearStart);
+        Assert.Equal(neutral, mpv.Calls.Last(call => call.Kind == "af").Detail);
     });
 
     [Fact]
@@ -622,9 +720,9 @@ public sealed class PlaybackSeekTests
                                 break;
                             case "seek":
                                 if (idle) Interlocked.Increment(ref seeksWhileIdle);
-                                seeks.Enqueue(new SeekCall(command[1].GetDouble(), command[2].GetString()!));
                                 Calls.Enqueue(new MpvCall(Stopwatch.GetTimestamp(), "seek",
                                     command[1].GetDouble().ToString(CultureInfo.InvariantCulture)));
+                                seeks.Enqueue(new SeekCall(command[1].GetDouble(), command[2].GetString()!));
                                 break;
                         }
                         if (json.RootElement.TryGetProperty("request_id", out var id))

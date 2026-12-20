@@ -52,7 +52,8 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
         _audioSeek = new AudioSeekFader(
             commands => _ipc.TrySendBatchAsync(commands),
             EstimatedPlaybackPosition,
-            () => _speed);
+            () => _speed,
+            () => _repeat == RepeatMode.RepeatOne);
         Settings = (startupSettings ?? _settingsSvc.Load()).Normalize();
         _volume = Settings.Volume;
         _muted = Settings.Muted;
@@ -806,6 +807,7 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
         {
             if (!Set(ref _repeat, value)) return;
             Settings.RepeatMode = (int)value;
+            _audioSeek.LoopModeChanged();
             Raise(nameof(RepeatGlyph));
             Raise(nameof(RepeatTooltip));
             Raise(nameof(IsRepeatActive));
@@ -1628,6 +1630,8 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
         SetLocalizedStatus("LoadingStatus");
         IsAtEnd = false;
         _pendingStartSec = startAtSec;
+        // 이전 파일(또는 이전 mpv)의 time-pos로 새 파일의 상대 seek 기준을 잡지 않는다.
+        lock (_timePosGate) _rawTimePosStamp = 0;
         _audioSeek.Load(media.Kind, startAtSec);
         // MP3 exact seek이 13~38ms의 엉뚱한 오디오로 시작하는 것을 막는다 (ao=pcm 캡처로 실측).
         // 영상은 키프레임 직후 seek마다 GOP 전체를 다시 디코딩해 느려지므로 0으로 둔다.
@@ -1709,8 +1713,10 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
         }
         if (CurrentMedia.Kind == MediaKind.Audio)
         {
-            var target = Math.Max(0, (_audioSeek.Target ?? EstimatedPlaybackPosition()) + delta);
-            TimePos = Duration > 0 ? Math.Min(target, Duration) : target;
+            var target = (_audioSeek.Target ?? EstimatedPlaybackPosition()) + delta;
+            if (Duration > 0) target = Math.Min(target, Duration);
+            target = Math.Max(0, target);
+            TimePos = target;
             _audioSeek.Seek(target, _isPaused);
             return;
         }
@@ -1901,6 +1907,14 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
                 _rawTimePosStamp = Stopwatch.GetTimestamp();
             }
         }
+        else if (name == "pause" && TryGetBool(value, out var nowPaused) && !nowPaused)
+        {
+            // 일시정지했던 시간을 재생 진행으로 세지 않도록 다시 재생한 순간부터 센다.
+            lock (_timePosGate)
+            {
+                if (_rawTimePosStamp != 0) _rawTimePosStamp = Stopwatch.GetTimestamp();
+            }
+        }
         // throttle을 dispatcher 진입 전에 — 큐 자체를 비움. 창 안에서 버려진 마지막 값은 창이 끝날 때 한 번 반영한다
         // (일시정지 중에는 seek 뒤 time-pos가 한 번만 오므로 첫 값만 남기면 시간 표시가 어긋난다).
         if (name == "time-pos")
@@ -2038,8 +2052,12 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
                 _pendingStartSec = null;
                 if (IsTrimMode && HasTrimRange)
                     _ = _ipc.SetAbLoop(_trimInSec!.Value, _trimOutSec!.Value);
+                // 다시 여는 사이 목표가 바뀌었을 수 있으니 페이드인도 마지막 목표에 맞춰 seek와 함께 다시 건다.
                 if (startAt > 0)
-                    _ = _ipc.SeekAbsolute(startAt);
+                {
+                    if (CurrentMedia.Kind == MediaKind.Audio) _audioSeek.SeekNow(startAt);
+                    else _ = _ipc.SeekAbsolute(startAt);
+                }
             }
         });
     }
@@ -2061,6 +2079,15 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
             var progress = reason is "eof" or "redirect" or "unknown" or null;
             if (progress)
             {
+                // 끝나기 직전에 요청해 아직 mpv에 보내지 못한 오디오 seek는 사용자가 고른 위치다 — 다음 곡으로 넘기지 않는다.
+                if (_audioSeek.TakePendingTarget() is { } pendingSeek && CurrentMedia is not null)
+                {
+                    Services.AppLog.Info($"  -> replay at pending seek {pendingSeek:F2}");
+                    TimePos = pendingSeek;
+                    StartMedia(CurrentMedia, pendingSeek);
+                    return;
+                }
+
                 if (IsTrimMode && HasTrimRange && CurrentMedia is not null)
                 {
                     Services.AppLog.Info("  -> Trim preview replay");
