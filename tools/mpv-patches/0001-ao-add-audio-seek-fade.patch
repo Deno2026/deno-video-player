@@ -1,0 +1,557 @@
+From c65e4c43300481112d0ad76255f4799d23ec11de Mon Sep 17 00:00:00 2001
+From: Deno2026 <264694705+Deno2026@users.noreply.github.com>
+Date: Mon, 21 Dec 2026 05:24:49 +0900
+Subject: [PATCH] ao: add --audio-seek-fade
+
+ao_reset() drops the queued audio and stops the device, so playback jumps from an arbitrary sample of the old audio to full-level new audio, which is audible as a click on every seek and file switch. With the new option, a pull AO with a short device buffer (wasapi) that is playing keeps streaming across the reset: the samples that were next to play are faded out and played, and the following audio is faded in. A reset during an unfinished fade continues the ramp, pausing drops the faded tail, the tail counts toward ao_get_delay(), and a device left streaming only silence is stopped by the core after a second.
+---
+ DOCS/interface-changes/audio-seek-fade.txt |   1 +
+ DOCS/man/options.rst                       |  15 ++
+ audio/out/ao.c                             |  19 ++
+ audio/out/ao.h                             |   3 +
+ audio/out/ao_wasapi.c                      |   1 +
+ audio/out/buffer.c                         | 219 ++++++++++++++++++++-
+ audio/out/internal.h                       |   8 +
+ player/audio.c                             |  11 ++
+ player/core.h                              |   1 +
+ player/playloop.c                          |   1 +
+ 10 files changed, 276 insertions(+), 3 deletions(-)
+ create mode 100644 DOCS/interface-changes/audio-seek-fade.txt
+
+diff --git a/DOCS/interface-changes/audio-seek-fade.txt b/DOCS/interface-changes/audio-seek-fade.txt
+new file mode 100644
+index 000000000..e774bce8c
+--- /dev/null
++++ b/DOCS/interface-changes/audio-seek-fade.txt
+@@ -0,0 +1 @@
++add `--audio-seek-fade` option
+diff --git a/DOCS/man/options.rst b/DOCS/man/options.rst
+index ead3121e1..91755682b 100644
+--- a/DOCS/man/options.rst
++++ b/DOCS/man/options.rst
+@@ -2478,6 +2478,21 @@ Audio
+ 
+     Default: 0.2 (200 ms).
+ 
++``--audio-seek-fade=<seconds>``
++    When audio output is flushed while audio is playing (for example on seeks
++    and when switching files), fade out the audio that was about to be played
++    and fade in the following audio over this duration, instead of cutting the
++    waveform and starting the new audio at full level. This avoids the audible
++    click at the splice. The audio device keeps running across the flush, so
++    the new audio starts after the fade-out instead of after a device restart.
++    Loops (``--loop-file``, A-B loops) do not flush audio output and are not
++    affected.
++
++    Only supported by ``wasapi`` with a device buffer of at most 50 ms (the
++    default shared mode). It has no effect with compressed audio passthrough.
++
++    Default: 0 (disabled).
++
+ ``--audio-stream-silence=<yes|no>``
+     Cash-grab consumer audio hardware (such as A/V receivers) often ignore
+     initial audio sent over HDMI. This can happen every time audio over HDMI
+diff --git a/audio/out/ao.c b/audio/out/ao.c
+index 4e5e9e3df..0053240e3 100644
+--- a/audio/out/ao.c
++++ b/audio/out/ao.c
+@@ -149,6 +149,8 @@ const struct m_sub_options ao_conf = {
+         {"audio-client-name", OPT_STRING(audio_client_name), .flags = UPDATE_AUDIO},
+         {"audio-buffer", OPT_DOUBLE(audio_buffer),
+             .flags = UPDATE_AUDIO, M_RANGE(0, 10)},
++        {"audio-seek-fade", OPT_DOUBLE(audio_seek_fade),
++            .flags = UPDATE_AUDIO, M_RANGE(0, 0.1)},
+         {"audio-set-media-role", OPT_BOOL(audio_set_media_role),
+             .flags = UPDATE_AUDIO},
+         {0}
+@@ -185,6 +187,7 @@ static struct ao *ao_alloc(bool probing, struct mpv_global *global,
+         .wakeup_ctx = wakeup_ctx,
+         .log = mp_log_new(ao, log, name),
+         .def_buffer = opts->audio_buffer,
++        .def_seek_fade = opts->audio_seek_fade,
+         .client_name = talloc_strdup(ao, opts->audio_client_name),
+         .set_media_role = opts->audio_set_media_role
+     };
+@@ -263,6 +266,16 @@ static struct ao *ao_init(bool probing, struct mpv_global *global,
+     ao->buffer = (ao->buffer + align - 1) / align * align;
+     MP_VERBOSE(ao, "using soft-buffer of %d samples.\n", ao->buffer);
+ 
++    // Only pull AOs with a short device buffer keep streaming across ao_reset();
++    // otherwise that much old audio would keep playing after the reset.
++    ao->seek_fade = 0;
++    if (ao->def_seek_fade > 0 && ao->driver->fade_on_reset && !ao->driver->write &&
++        ao->device_buffer <= ao->samplerate / 20 && ao_can_fade_format(ao->format))
++    {
++        ao->seek_fade = MPMAX(1, lrint(ao->def_seek_fade * ao->samplerate));
++        MP_VERBOSE(ao, "fading %d samples on reset.\n", ao->seek_fade);
++    }
++
+     if (!init_buffer_post(ao))
+         goto fail;
+     return ao;
+@@ -390,6 +403,12 @@ void ao_hotplug_event(struct ao *ao)
+     ao_add_events(ao, AO_EVENT_HOTPLUG);
+ }
+ 
++// Ask the player core to call ao_stop_idle_stream(). Fully thread-safe.
++void ao_request_idle_stop(struct ao *ao)
++{
++    ao_add_events(ao, AO_EVENT_IDLE_STOP);
++}
++
+ bool ao_chmap_sel_adjust(struct ao *ao, const struct mp_chmap_sel *s,
+                          struct mp_chmap *map)
+ {
+diff --git a/audio/out/ao.h b/audio/out/ao.h
+index ce044fdc4..8213d6064 100644
+--- a/audio/out/ao.h
++++ b/audio/out/ao.h
+@@ -43,6 +43,7 @@ enum aocontrol {
+ enum {
+     AO_EVENT_RELOAD = 1,
+     AO_EVENT_HOTPLUG = 2,
++    AO_EVENT_IDLE_STOP = 4,     // call ao_stop_idle_stream()
+ };
+ 
+ enum {
+@@ -79,6 +80,7 @@ struct ao_opts {
+     char *audio_device;
+     char *audio_client_name;
+     double audio_buffer;
++    double audio_seek_fade;
+     bool audio_set_media_role;
+ };
+ 
+@@ -104,6 +106,7 @@ bool ao_is_playing(struct ao *ao);
+ struct mp_async_queue;
+ struct mp_async_queue *ao_get_queue(struct ao *ao);
+ int ao_query_and_reset_events(struct ao *ao, int events);
++void ao_stop_idle_stream(struct ao *ao);
+ void ao_request_reload(struct ao *ao);
+ void ao_hotplug_event(struct ao *ao);
+ 
+diff --git a/audio/out/ao_wasapi.c b/audio/out/ao_wasapi.c
+index 27138a692..740656225 100644
+--- a/audio/out/ao_wasapi.c
++++ b/audio/out/ao_wasapi.c
+@@ -530,6 +530,7 @@ static int hotplug_init(struct ao *ao)
+ const struct ao_driver audio_out_wasapi = {
+     .description    = "Windows WASAPI audio output (event mode)",
+     .name           = "wasapi",
++    .fade_on_reset  = true,
+     .init           = init,
+     .uninit         = uninit,
+     .control        = control,
+diff --git a/audio/out/buffer.c b/audio/out/buffer.c
+index 3e80b2b23..320e849c3 100644
+--- a/audio/out/buffer.c
++++ b/audio/out/buffer.c
+@@ -62,6 +62,16 @@ struct buffer_state {
+     bool hw_paused;             // driver->set_pause() was used successfully
+ 
+     int64_t end_time_ns;        // absolute output time of last played sample
++
++    // --audio-seek-fade (pull AOs only)
++    struct mp_aframe *fade_tail; // faded-out audio that was next to play when
++                                 // ao_reset() was called; played before new data
++    int fade_in_left;           // samples of new data still to be faded in
++    bool fade_streaming;        // a fading ao_reset() kept the device streaming
++                                // and no new audio has started since; the
++                                // device may still hold faded-out audio
++    int64_t fade_idle_deadline_ns; // if the device is still streaming only
++                                // silence after this, ask the core to stop it
+     int64_t queued_time_ns;     // duration of samples that have been queued to
+                                 // the device but have not been played.
+                                 // This field is only set in ao_set_paused(),
+@@ -115,6 +125,97 @@ struct mp_async_queue *ao_get_queue(struct ao *ao)
+     return p->queue;
+ }
+ 
++static void offset_planes(struct ao *ao, void **data, int samples, void **out)
++{
++    for (int n = 0; n < ao->num_planes; n++)
++        out[n] = (char *)data[n] + samples * ao->sstride;
++}
++
++// Multiply samples [0, num) of data by part of a raised-cosine ramp that is
++// len samples long, starting at ramp position pos. Fade-outs go from 1 to 0.
++static void apply_fade(struct ao *ao, void **data, int num, int pos, int len,
++                       bool fade_in)
++{
++    bool planar = af_fmt_is_planar(ao->format);
++    int planes = planar ? ao->channels.num : 1;
++    int channels = planar ? 1 : ao->channels.num;
++    int format = af_fmt_from_planar(ao->format);
++    for (int i = 0; i < num; i++) {
++        double x = M_PI * (pos + i + 0.5) / len;
++        double g = fade_in ? 0.5 - 0.5 * cos(x) : 0.5 + 0.5 * cos(x);
++        for (int pl = 0; pl < planes; pl++) {
++            for (int c = 0; c < channels; c++) {
++                int s = i * channels + c;
++                switch (format) {
++                case AF_FORMAT_U8: {
++                    uint8_t *d = data[pl];
++                    d[s] = lrint((d[s] - 128) * g) + 128;
++                    break;
++                }
++                case AF_FORMAT_S16: {
++                    int16_t *d = data[pl];
++                    d[s] = lrint(d[s] * g);
++                    break;
++                }
++                case AF_FORMAT_S32: {
++                    int32_t *d = data[pl];
++                    d[s] = llrint(d[s] * g);
++                    break;
++                }
++                case AF_FORMAT_S64: {
++                    int64_t *d = data[pl];
++                    d[s] = llrint(d[s] * g);
++                    break;
++                }
++                case AF_FORMAT_FLOAT: {
++                    float *d = data[pl];
++                    d[s] *= g;
++                    break;
++                }
++                case AF_FORMAT_DOUBLE: {
++                    double *d = data[pl];
++                    d[s] *= g;
++                    break;
++                }
++                default:;
++                }
++            }
++        }
++    }
++}
++
++// Whether apply_fade() can ramp samples of this format.
++bool ao_can_fade_format(int format)
++{
++    switch (af_fmt_from_planar(format)) {
++    case AF_FORMAT_U8:
++    case AF_FORMAT_S16:
++    case AF_FORMAT_S32:
++    case AF_FORMAT_S64:
++    case AF_FORMAT_FLOAT:
++    case AF_FORMAT_DOUBLE:
++        return true;
++    default:
++        return false;
++    }
++}
++
++// called locked
++static int play_fade_tail(struct ao *ao, void **data, int samples)
++{
++    struct buffer_state *p = ao->buffer_state;
++    if (!p->fade_tail)
++        return 0;
++    int num = MPMIN(mp_aframe_get_size(p->fade_tail), samples);
++    uint8_t **fdata = mp_aframe_get_data_ro(p->fade_tail);
++    for (int n = 0; n < ao->num_planes; n++)
++        memcpy(data[n], fdata[n], num * ao->sstride);
++    mp_aframe_skip_samples(p->fade_tail, num);
++    if (!mp_aframe_get_size(p->fade_tail))
++        TA_FREEP(&p->fade_tail);
++    return num;
++}
++
+ // Special behavior with data==NULL: caller uses p->pending.
+ static int read_buffer(struct ao *ao, void **data, int samples, bool *eof,
+                        bool pad_silence)
+@@ -123,6 +224,11 @@ static int read_buffer(struct ao *ao, void **data, int samples, bool *eof,
+     int pos = 0;
+     *eof = false;
+ 
++    // The faded-out old audio continues what the device is playing, so it goes
++    // first. It was already post-processed when it was read.
++    int tail = data && !p->paused ? play_fade_tail(ao, data, samples) : 0;
++    pos = tail;
++
+     while (p->playing && !p->paused && pos < samples) {
+         if (!p->pending || !mp_aframe_get_size(p->pending)) {
+             TA_FREEP(&p->pending);
+@@ -148,6 +254,14 @@ static int read_buffer(struct ao *ao, void **data, int samples, bool *eof,
+             memcpy((char *)data[n] + pos * ao->sstride,
+                    fdata[n], copy * ao->sstride);
+         }
++        if (p->fade_in_left > 0) {
++            int num = MPMIN(copy, p->fade_in_left);
++            void *fd[MP_NUM_CHANNELS];
++            offset_planes(ao, data, pos, fd);
++            apply_fade(ao, fd, num, ao->seek_fade - p->fade_in_left,
++                       ao->seek_fade, true);
++            p->fade_in_left -= num;
++        }
+         mp_aframe_skip_samples(p->pending, copy);
+         pos += copy;
+         *eof = false;
+@@ -171,10 +285,42 @@ static int read_buffer(struct ao *ao, void **data, int samples, bool *eof,
+         }
+     }
+ 
+-    ao_post_process_data(ao, data, pos);
++    void *pd[MP_NUM_CHANNELS];
++    offset_planes(ao, data, tail, pd);
++    ao_post_process_data(ao, pd, pos - tail);
+     return pos;
+ }
+ 
++// Take the next ao->seek_fade samples that were about to be played and fade
++// them out, so ao_reset() can stop the old audio without a discontinuity.
++// What is next includes the rest of an unfinished earlier fade-out (read_buffer()
++// plays it first), so a reset during a fade continues the ramp toward zero.
++// called locked
++static void take_fade_tail(struct ao *ao)
++{
++    struct buffer_state *p = ao->buffer_state;
++    struct mp_aframe *tail = mp_aframe_create();
++    if (!mp_aframe_set_format(tail, ao->format) ||
++        !mp_aframe_set_chmap(tail, &ao->channels) ||
++        !mp_aframe_set_rate(tail, ao->samplerate) ||
++        !mp_aframe_alloc_data(tail, ao->seek_fade))
++    {
++        talloc_free(tail);
++        return;
++    }
++    void **data = (void **)mp_aframe_get_data_rw(tail);
++    bool eof;
++    int got = read_buffer(ao, data, ao->seek_fade, &eof, false);
++    TA_FREEP(&p->fade_tail);
++    if (got <= 0) {
++        talloc_free(tail);
++        return;
++    }
++    mp_aframe_set_size(tail, got);
++    apply_fade(ao, data, got, 0, got, false);
++    p->fade_tail = tail;
++}
++
+ static int ao_read_data_locked(struct ao *ao, void **data, int samples,
+                                int64_t out_time_ns, bool *eof, bool pad_silence)
+ {
+@@ -193,6 +339,15 @@ static int ao_read_data_locked(struct ao *ao, void **data, int samples,
+         mp_cond_broadcast(&p->wakeup);
+     }
+ 
++    // A fading reset left the device running; if no new audio followed, the
++    // core stops it as a plain reset would have.
++    if (p->fade_idle_deadline_ns && !p->playing && !p->fade_tail &&
++        mp_time_ns() > p->fade_idle_deadline_ns)
++    {
++        p->fade_idle_deadline_ns = 0;
++        ao_request_idle_stop(ao);
++    }
++
+     return pos;
+ }
+ 
+@@ -312,6 +467,9 @@ double ao_get_delay(struct ao *ao)
+     int64_t pending = mp_async_queue_get_samples(p->queue);
+     if (p->pending)
+         pending += mp_aframe_get_size(p->pending);
++    // The faded-out old audio still plays before anything in the queue.
++    if (p->fade_tail)
++        pending += mp_aframe_get_size(p->fade_tail);
+ 
+     mp_mutex_unlock(&p->lock);
+     return driver_delay + pending / (double)ao->samplerate;
+@@ -326,12 +484,27 @@ void ao_reset(struct ao *ao)
+ 
+     mp_mutex_lock(&p->lock);
+ 
++    // With --audio-seek-fade, a pull AO that is audibly playing keeps streaming:
++    // the samples that were next fade out, and the following audio fades in.
++    // After an earlier fading reset the device may still be playing the faded
++    // audio even if nothing new started, so keep streaming then too.
++    bool fade = ao->seek_fade > 0 && p->streaming && !p->paused &&
++                (p->playing || p->fade_tail || p->fade_streaming);
++    if (fade) {
++        take_fade_tail(ao);
++    } else {
++        TA_FREEP(&p->fade_tail);
++    }
++    p->fade_in_left = fade ? ao->seek_fade : 0;
++    p->fade_streaming = fade;
++    p->fade_idle_deadline_ns = fade ? mp_time_ns() + MP_TIME_S_TO_NS(1) : 0;
++
+     TA_FREEP(&p->pending);
+     mp_async_queue_reset(p->queue);
+     mp_filter_reset(p->filter_root);
+     mp_async_queue_resume_reading(p->queue);
+ 
+-    if (!ao->stream_silence && ao->driver->reset) {
++    if (!fade && !ao->stream_silence && ao->driver->reset) {
+         if (ao->driver->write) {
+             ao->driver->reset(ao);
+         } else {
+@@ -345,7 +518,9 @@ void ao_reset(struct ao *ao)
+     p->playing = false;
+     p->recover_pause = false;
+     p->hw_paused = false;
+-    p->end_time_ns = 0;
++    // The device is still playing its buffer when fading.
++    if (!fade)
++        p->end_time_ns = 0;
+ 
+     mp_mutex_unlock(&p->lock);
+ 
+@@ -356,6 +531,26 @@ void ao_reset(struct ao *ao)
+         ao_wakeup(ao);
+ }
+ 
++// Called by the core after AO_EVENT_IDLE_STOP: stop a pull AO that a fading
++// ao_reset() left streaming, if no new audio has started since.
++void ao_stop_idle_stream(struct ao *ao)
++{
++    struct buffer_state *p = ao->buffer_state;
++    mp_mutex_lock(&p->lock);
++    bool stop = !ao->driver->write && ao->driver->reset && !ao->stream_silence &&
++                p->streaming && !p->playing && !p->fade_tail;
++    if (stop) {
++        p->streaming = false;
++        p->fade_streaming = false;
++        p->end_time_ns = 0;
++    }
++    mp_mutex_unlock(&p->lock);
++
++    // See ao_reset() why this is done outside of the lock.
++    if (stop)
++        ao->driver->reset(ao);
++}
++
+ // Initiate playback. This moves from the stop/underrun state to actually
+ // playing (orthogonally taking the paused state into account). Plays all
+ // data in the queue, and goes into underrun state if no more data available.
+@@ -368,10 +563,15 @@ void ao_start(struct ao *ao)
+     mp_mutex_lock(&p->lock);
+ 
+     p->playing = true;
++    p->fade_streaming = false;
++    p->fade_idle_deadline_ns = 0;
+ 
+     if (!ao->driver->write && !p->paused && !p->streaming) {
+         p->streaming = true;
+         do_start = true;
++        // start() begins with an empty device buffer, so a faded tail kept
++        // across a pause no longer continues what the device last played.
++        TA_FREEP(&p->fade_tail);
+     }
+ 
+     mp_mutex_unlock(&p->lock);
+@@ -398,6 +598,18 @@ void ao_set_paused(struct ao *ao, bool paused, bool eof)
+     mp_mutex_lock(&p->lock);
+ 
+     if ((p->playing || !ao->driver->write) && !p->paused && paused) {
++        // A hardware pause keeps the device buffer, so a faded tail stays to
++        // continue it on resume (read_buffer() does not play it while paused);
++        // ao_start() drops it if the device is restarted instead. Any other
++        // pause plays silence or flushes, so the tail no longer continues
++        // what the device last played.
++        bool keeps_device_buffer = !ao->driver->write && !ao->stream_silence &&
++                                   ao->driver->set_pause &&
++                                   (p->streaming || p->hw_paused);
++        if (!keeps_device_buffer)
++            TA_FREEP(&p->fade_tail);
++        p->fade_streaming = false;
++        p->fade_idle_deadline_ns = 0;
+         if (p->streaming && !ao->stream_silence) {
+             if (ao->driver->write) {
+                 if (!p->recover_pause)
+@@ -533,6 +745,7 @@ void ao_uninit(struct ao *ao)
+         talloc_free(p->filter_root);
+         talloc_free(p->queue);
+         talloc_free(p->pending);
++        talloc_free(p->fade_tail);
+         talloc_free(p->convert_buffer);
+         talloc_free(p->temp_buf);
+ 
+diff --git a/audio/out/internal.h b/audio/out/internal.h
+index 85fa77757..f5c86d9a9 100644
+--- a/audio/out/internal.h
++++ b/audio/out/internal.h
+@@ -69,11 +69,15 @@ struct ao {
+ 
+     int buffer;
+     double def_buffer;
++    double def_seek_fade;
++    int seek_fade;              // samples faded out/in around ao_reset(), 0 = off
+     struct buffer_state *buffer_state;
+ };
+ 
+ void init_buffer_pre(struct ao *ao);
+ bool init_buffer_post(struct ao *ao);
++bool ao_can_fade_format(int format);
++void ao_request_idle_stop(struct ao *ao);
+ 
+ struct mp_pcm_state {
+     // Note: free_samples+queued_samples <= ao->device_buffer; the sum may be
+@@ -137,6 +141,10 @@ struct ao_driver {
+     // If true, write units of entire frames. The write() call is modified to
+     // use data==mp_aframe. Useful for encoding AO only.
+     bool write_frames;
++    // Pull AOs only: the device buffers little audio ahead of ao_read_data(),
++    // so ao_reset() may keep it streaming for --audio-seek-fade instead of
++    // calling reset().
++    bool fade_on_reset;
+     // Init the device using ao->format/ao->channels/ao->samplerate. If the
+     // device doesn't accept these parameters, you can attempt to negotiate
+     // fallback parameters, and set the ao format fields accordingly.
+diff --git a/player/audio.c b/player/audio.c
+index f403e55cb..29b7c0fc4 100644
+--- a/player/audio.c
++++ b/player/audio.c
+@@ -901,6 +901,15 @@ void audio_start_ao(struct MPContext *mpctx)
+     mp_wakeup_core(mpctx);
+ }
+ 
++// Also called while waiting outside the playloop (e.g. opening the next file),
++// where a device kept streaming by --audio-seek-fade would otherwise play
++// silence until playback resumes.
++void handle_ao_idle_stop(struct MPContext *mpctx)
++{
++    if (mpctx->ao && ao_query_and_reset_events(mpctx->ao, AO_EVENT_IDLE_STOP))
++        ao_stop_idle_stream(mpctx->ao);
++}
++
+ void fill_audio_out_buffers(struct MPContext *mpctx)
+ {
+     struct MPOpts *opts = mpctx->opts;
+@@ -908,6 +917,8 @@ void fill_audio_out_buffers(struct MPContext *mpctx)
+     if (mpctx->ao && ao_query_and_reset_events(mpctx->ao, AO_EVENT_RELOAD))
+         reload_audio_output(mpctx);
+ 
++    handle_ao_idle_stop(mpctx);
++
+     update_throttle(mpctx);
+ 
+     struct ao_chain *ao_c = mpctx->ao_chain;
+diff --git a/player/core.h b/player/core.h
+index 2e800197c..759e45d86 100644
+--- a/player/core.h
++++ b/player/core.h
+@@ -522,6 +522,7 @@ void reinit_audio_decoder(struct MPContext *mpctx);
+ int reinit_audio_filters(struct MPContext *mpctx);
+ double playing_audio_pts(struct MPContext *mpctx);
+ void fill_audio_out_buffers(struct MPContext *mpctx);
++void handle_ao_idle_stop(struct MPContext *mpctx);
+ double written_audio_pts(struct MPContext *mpctx);
+ void clear_audio_output_buffers(struct MPContext *mpctx);
+ void update_playback_speed(struct MPContext *mpctx);
+diff --git a/player/playloop.c b/player/playloop.c
+index 234574afd..5d95f9f29 100644
+--- a/player/playloop.c
++++ b/player/playloop.c
+@@ -1402,6 +1402,7 @@ void mp_idle(struct MPContext *mpctx)
+     handle_dummy_ticks(mpctx);
+     handle_clipboard_updates(mpctx);
+     mp_wait_events(mpctx);
++    handle_ao_idle_stop(mpctx);
+     mp_process_input(mpctx);
+     handle_option_callbacks(mpctx);
+     handle_command_updates(mpctx);
+-- 
+2.53.0.windows.2
+
