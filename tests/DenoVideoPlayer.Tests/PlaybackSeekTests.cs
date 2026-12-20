@@ -243,6 +243,31 @@ public sealed class PlaybackSeekTests
     });
 
     [Fact]
+    public Task FileEndAfterCancellingTrimDuringAFilterSwapEndsNormallyInsteadOfReplaying() => WithPlayer(async (vm, mpv, files) =>
+    {
+        await OpenAndLoad(vm, mpv, files[2]);
+        await mpv.TimePosAsync(5);
+        await Until(() => vm.TimePos == 5);
+        var drag = new SeekDragController(vm);
+        drag.Press(0.3);
+        drag.End(0.3);
+        await Until(() => mpv.SeekCount >= 1);
+        await mpv.PropertyAsync("duration", 10);
+        await mpv.TimePosAsync(9.8);
+        await Task.Delay(300, TestContext.Current.CancellationToken);
+
+        vm.ToggleTrimModeCommand.Execute(null);
+        vm.CancelTrimModeCommand.Execute(null);
+        await mpv.EndOfFileAsync();
+        await Until(() => vm.IsAtEnd);
+        await Task.Delay(400, TestContext.Current.CancellationToken);
+
+        Assert.Single(mpv.Loads);
+        Assert.Single(mpv.Seeks);
+        Assert.True(vm.IsAtEnd);
+    });
+
+    [Fact]
     public Task EnteringTrimModeAtTheStartDropsAFadeInThatEveryLoopWouldMute() => WithPlayer(async (vm, mpv, files) =>
     {
         await OpenAndLoad(vm, mpv, files[2]);

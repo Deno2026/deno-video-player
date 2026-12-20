@@ -37,6 +37,8 @@ internal sealed class AudioSeekFader
     private readonly Stopwatch _clock = Stopwatch.StartNew();
     private bool _active;
     private double? _pendingTarget;
+    // 대기 중인 seek가 사용자가 고른 위치가 아니라 필터 교체용 이어 재생이면 그 이어질 위치(반복 처리 전).
+    private double? _continuationAt;
     private FadeIn? _fadeIn;
     private double _lastTarget;
     private TimeSpan _settledAt;
@@ -84,6 +86,7 @@ internal sealed class AudioSeekFader
         if (_pendingTarget is not null)
         {
             _pendingTarget = target;
+            _continuationAt = null;
             return;
         }
         if (paused)
@@ -92,6 +95,7 @@ internal sealed class AudioSeekFader
             return;
         }
 
+        _continuationAt = null;
         var speed = Speed();
         var fadeAt = _playbackPosition() + FadeOutLead.TotalSeconds * speed;
         var length = FadeSeconds * speed;
@@ -112,10 +116,11 @@ internal sealed class AudioSeekFader
         else _ = _send([["seek", _lastTarget, "absolute", "exact"]]);
     }
 
-    /// <summary>보내지 못한 seek 목표를 꺼내고 취소한다. 그 사이 파일이 끝나면 그 위치에서 다시 연다.</summary>
+    /// <summary>보내지 못한 사용자 seek 목표를 꺼내고 취소한다. 그 사이 파일이 끝나면 그 위치에서 다시 연다.
+    /// 필터 교체용 이어 재생은 사용자가 고른 위치가 아니므로 돌려주지 않는다 — 파일 끝은 평소처럼 처리된다.</summary>
     public double? TakePendingTarget()
     {
-        var pending = _pendingTarget;
+        var pending = _continuationAt is null ? _pendingTarget : null;
         Cancel();
         return pending;
     }
@@ -131,25 +136,35 @@ internal sealed class AudioSeekFader
             _ = _send([["set_property", "af", Filter(null)]]);
             return;
         }
-        var target = _playbackPosition() + (FadeOutLead.TotalSeconds + FadeSeconds) * Speed();
-        // 필터를 바꾸기 전에 재생이 곡 끝이나 구간 끝에 닿으면, 어차피 돌아갈 반복 시작점으로 페이드 seek한다.
-        var restarts = _loopRestarts();
-        if (_playbackEnd() is { } end && target >= end && restarts.Count > 0) target = restarts[^1];
-        Seek(target, paused: false);
+        var continuation = _playbackPosition() + (FadeOutLead.TotalSeconds + FadeSeconds) * Speed();
+        Seek(ResolveContinuation(continuation), paused: false);
+        _continuationAt = continuation;
     }
 
     public void Cancel()
     {
         _generation++;
         _pendingTarget = null;
+        _continuationAt = null;
     }
 
     private async Task CommitAfterFadeOutAsync(int generation, TimeSpan wait)
     {
         await Task.Delay(wait).ConfigureAwait(true);
         if (generation != _generation || _pendingTarget is not { } target) return;
+        if (_continuationAt is { } continuation) target = ResolveContinuation(continuation);
         _pendingTarget = null;
+        _continuationAt = null;
         Commit(target);
+    }
+
+    // 이어질 위치가 곡 끝이나 구간 끝을 넘으면, 보내는 시점의 반복 설정으로 돌아갈 시작점을 정한다.
+    // 그 사이 반복이 꺼졌으면 끝으로 보내 평소처럼 끝나게 한다.
+    private double ResolveContinuation(double continuation)
+    {
+        if (_playbackEnd() is not { } end || continuation < end) return continuation;
+        var restarts = _loopRestarts();
+        return restarts.Count > 0 ? restarts[^1] : end;
     }
 
     // 필터 교체는 그 순간 출력을 끊으므로 옛 소리가 이미 0이 된 뒤에만 한다. seek와 같은 쓰기로 보내 순서를 지킨다.
