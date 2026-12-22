@@ -4,9 +4,9 @@
 
 **광고·계정·클라우드 동기화·사용 추적 없이 로컬 영상, 오디오, 이미지, 자막을 여는 데 집중한 Windows 플레이어입니다.**
 
-[초보자용 Windows 설치 파일 바로 받기](https://github.com/Deno2026/deno-video-player/releases/download/v0.5.5/DenoVideoPlayer-win-Setup.exe) · [최신 릴리스 페이지 열기](https://github.com/Deno2026/deno-video-player/releases/latest)
+[초보자용 Windows 설치 파일 바로 받기](https://github.com/Deno2026/deno-video-player/releases/download/v0.5.6/DenoVideoPlayer-win-Setup.exe) · [최신 릴리스 페이지 열기](https://github.com/Deno2026/deno-video-player/releases/latest)
 
-**최신 안정 버전:** [v0.5.5](https://github.com/Deno2026/deno-video-player/releases/tag/v0.5.5) · 2026년 12월 22일 공개 · Windows 10/11 64비트
+**최신 안정 버전:** [v0.5.6](https://github.com/Deno2026/deno-video-player/releases/tag/v0.5.6) · 2026년 12월 23일 공개 · Windows 10/11 64비트
 
 ![Deno가 만든 샘플 영상과 자막을 재생하는 Deno Video Player](assets/guide/playback.ko.png)
 
@@ -42,7 +42,7 @@
 | 파일 | 용도 |
 | --- | --- |
 | `DenoVideoPlayer-win-Setup.exe` | 대부분의 사용자에게 추천합니다. 앱을 설치하고 바로가기를 만듭니다. |
-| `DenoVideoPlayer-v0.5.5-portable-win-x64.zip` | 설치하지 않고 쓰려는 분을 위한 압축본입니다. 직접 압축을 풀어야 합니다. |
+| `DenoVideoPlayer-v0.5.6-portable-win-x64.zip` | 설치하지 않고 쓰려는 분을 위한 압축본입니다. 직접 압축을 풀어야 합니다. |
 | `.nupkg`, `RELEASES`, `releases.win.json` | 자동 업데이트가 사용하는 파일입니다. 일반 설치용으로 받지 마세요. |
 | `mpv-deno-x86_64-….7z` | 앱이 알아서 받는 재생 엔진입니다. 일반 설치용으로 받지 마세요. |
 | `mpv-deno-x86_64-…-source.tar.xz` | 그 재생 엔진의 전체 소스입니다. 개발자용입니다. |
@@ -58,10 +58,10 @@
 
 현재 설치 파일은 아직 코드 서명되지 않아 일부 PC에서 SmartScreen이 나타날 수 있습니다. Windows 보안 기능을 끌 필요는 없으며, ‘알 수 없는 게시자’가 아니라 악성코드 탐지 경고가 나온다면 진행하지 마세요.
 
-현재 v0.5.5 설치 파일의 SHA-256:
+현재 v0.5.6 설치 파일의 SHA-256:
 
 ```text
-E68B4A0F2EA68EEDBDD466834D85F93FA8931B7EB848115F1AE192A08B74D7B0
+6943D1B81E4D26E435E88B4D7B2193470A64EC1BAE3973926F8DED852C14E76A
 ```
 
 회원가입, 제품 키, 별도 코덱팩 설치, 수동 압축 해제는 필요 없습니다.
@@ -241,7 +241,7 @@ FFmpeg stream copy 방식으로 저장하므로 빠르고 미디어를 다시 �
 - 새 버전이 있을 때 먼저 업데이트 안내창을 표시합니다.
 - 사용자가 **업데이트**를 선택한 뒤에만 다운로드합니다.
 - 적용이 끝나면 설치 버전이 자동으로 다시 실행됩니다.
-- v0.5.5가 여전히 최신이라면 안내창이 나타나지 않습니다.
+- v0.5.6가 여전히 최신이라면 안내창이 나타나지 않습니다.
 
 포터블 버전은 설치형 업데이트로 자기 자신을 교체하지 않습니다. 업데이트 동작을 선택하면 최신 Releases 페이지를 열어 새 포터블 ZIP을 직접 받을 수 있게 안내합니다.
 
@@ -249,7 +249,7 @@ FFmpeg stream copy 방식으로 저장하므로 빠르고 미디어를 다시 �
 
 일반 설치를 원하지 않을 때만 포터블 버전을 선택하세요.
 
-1. [v0.5.5 릴리스](https://github.com/Deno2026/deno-video-player/releases/tag/v0.5.5)에서 `DenoVideoPlayer-v0.5.5-portable-win-x64.zip`을 받습니다.
+1. [v0.5.6 릴리스](https://github.com/Deno2026/deno-video-player/releases/tag/v0.5.6)에서 `DenoVideoPlayer-v0.5.6-portable-win-x64.zip`을 받습니다.
 2. ZIP 전체를 쓰기 가능한 폴더에 압축 해제합니다.
 3. 압축을 푼 폴더의 `DenoVideoPlayer.exe`를 실행합니다.
 

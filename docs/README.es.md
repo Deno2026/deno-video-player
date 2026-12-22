@@ -6,7 +6,7 @@
 
 Sin anuncios. Sin cuenta. Sin sincronización en la nube. Sin telemetría. Abre un archivo y empieza a verlo.
 
-**Versión estable más reciente:** [v0.5.5](https://github.com/Deno2026/deno-video-player/releases/tag/v0.5.5) · Publicada el 22 de diciembre de 2026
+**Versión estable más reciente:** [v0.5.6](https://github.com/Deno2026/deno-video-player/releases/tag/v0.5.6) · Publicada el 23 de diciembre de 2026
 
 ![Deno Video Player reproduciendo un vídeo de ejemplo con subtítulos](assets/playback-preview.png)
 
@@ -28,7 +28,7 @@ Sin anuncios. Sin cuenta. Sin sincronización en la nube. Sin telemetría. Abre 
 ## 🚀 Instalación en 3 pasos
 
 1. Descarga el instalador más reciente:
-   [DenoVideoPlayer-win-Setup.exe](https://github.com/Deno2026/deno-video-player/releases/download/v0.5.5/DenoVideoPlayer-win-Setup.exe)
+   [DenoVideoPlayer-win-Setup.exe](https://github.com/Deno2026/deno-video-player/releases/download/v0.5.6/DenoVideoPlayer-win-Setup.exe)
 2. Ejecuta el instalador.
 3. Abre **Deno Video Player** y arrastra un archivo multimedia a la ventana.
 
@@ -57,7 +57,7 @@ El reproductor vacío también incluye un enlace de primeros pasos, y los errore
 
 ## 📦 Opción portable
 
-Si prefieres no instalar, descarga [DenoVideoPlayer-v0.5.5-portable-win-x64.zip](https://github.com/Deno2026/deno-video-player/releases/download/v0.5.5/DenoVideoPlayer-v0.5.5-portable-win-x64.zip), descomprímelo y ejecuta `DenoVideoPlayer.exe`.
+Si prefieres no instalar, descarga [DenoVideoPlayer-v0.5.6-portable-win-x64.zip](https://github.com/Deno2026/deno-video-player/releases/download/v0.5.6/DenoVideoPlayer-v0.5.6-portable-win-x64.zip), descomprímelo y ejecuta `DenoVideoPlayer.exe`.
 
 Para la mayoría de principiantes, el instalador `Setup.exe` es la opción más sencilla.
 

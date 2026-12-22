@@ -8,9 +8,9 @@ English | [Korean](docs/README.ko.md) | [Japanese](docs/README.ja.md) | [Simplif
 
 **A focused Windows player for opening local video, audio, images, and subtitles without ads, accounts, cloud sync, or telemetry.**
 
-[Download the recommended Windows installer](https://github.com/Deno2026/deno-video-player/releases/download/v0.5.5/DenoVideoPlayer-win-Setup.exe) · [Open the latest release page](https://github.com/Deno2026/deno-video-player/releases/latest)
+[Download the recommended Windows installer](https://github.com/Deno2026/deno-video-player/releases/download/v0.5.6/DenoVideoPlayer-win-Setup.exe) · [Open the latest release page](https://github.com/Deno2026/deno-video-player/releases/latest)
 
-**Latest stable:** [v0.5.5](https://github.com/Deno2026/deno-video-player/releases/tag/v0.5.5) · Published December 22, 2026 · Windows 10/11 x64
+**Latest stable:** [v0.5.6](https://github.com/Deno2026/deno-video-player/releases/tag/v0.5.6) · Published December 23, 2026 · Windows 10/11 x64
 
 ![Deno Video Player playing a Deno-created sample clip with subtitles](docs/assets/guide/playback.en.png)
 
@@ -46,7 +46,7 @@ The other files have different purposes:
 | File | Who needs it? |
 | --- | --- |
 | `DenoVideoPlayer-win-Setup.exe` | Recommended for almost everyone. Installs the app and creates shortcuts. |
-| `DenoVideoPlayer-v0.5.5-portable-win-x64.zip` | For people who specifically want a portable copy and are comfortable extracting ZIP files. |
+| `DenoVideoPlayer-v0.5.6-portable-win-x64.zip` | For people who specifically want a portable copy and are comfortable extracting ZIP files. |
 | `.nupkg`, `RELEASES`, `releases.win.json` | Used by the automatic updater. Do not download these for a normal installation. |
 | `mpv-deno-x86_64-….7z` | The playback engine the app downloads by itself. Do not download it for a normal installation. |
 | `mpv-deno-x86_64-…-source.tar.xz` | The complete source of that playback engine, for developers. |
@@ -62,10 +62,10 @@ The other files have different purposes:
 
 The installer is not code-signed yet, so SmartScreen may appear on some PCs. Do not disable Windows security, and do not continue if Windows reports malware rather than an unrecognized publisher.
 
-Current v0.5.5 installer SHA-256:
+Current v0.5.6 installer SHA-256:
 
 ```text
-E68B4A0F2EA68EEDBDD466834D85F93FA8931B7EB848115F1AE192A08B74D7B0
+6943D1B81E4D26E435E88B4D7B2193470A64EC1BAE3973926F8DED852C14E76A
 ```
 
 No account, product key, separate codec pack, or manual extraction is required.
@@ -249,7 +249,7 @@ The installed version checks the official GitHub release feed after launch and p
 - When a newer version exists, the player shows an update prompt first.
 - The download begins only after you choose **Update**.
 - After applying the update, the installed app restarts automatically.
-- If v0.5.5 is still the latest version, no prompt appears.
+- If v0.5.6 is still the latest version, no prompt appears.
 
 The portable version cannot replace itself through the installed-app updater. Its update action opens the latest Releases page so you can download a new portable ZIP.
 
@@ -257,7 +257,7 @@ The portable version cannot replace itself through the installed-app updater. It
 
 Choose the portable build only if you specifically do not want a normal installation:
 
-1. Download `DenoVideoPlayer-v0.5.5-portable-win-x64.zip` from [the v0.5.5 release](https://github.com/Deno2026/deno-video-player/releases/tag/v0.5.5).
+1. Download `DenoVideoPlayer-v0.5.6-portable-win-x64.zip` from [the v0.5.6 release](https://github.com/Deno2026/deno-video-player/releases/tag/v0.5.6).
 2. Extract the entire ZIP into a writable folder.
 3. Run `DenoVideoPlayer.exe` from the extracted folder.
 
