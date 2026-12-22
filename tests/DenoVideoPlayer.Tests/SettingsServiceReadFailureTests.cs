@@ -37,18 +37,12 @@ public sealed class SettingsServiceReadFailureTests : IDisposable
     }
 
     [Fact]
-    public async Task ReadSucceedsWhenAnotherProcessReleasesTheFileDuringTheRetries()
+    public void ReadSucceedsWhenAnotherProcessReleasesTheFileDuringTheRetries()
     {
         WriteSettings(41);
-        var holder = new FileStream(SettingsFile, FileMode.Open, FileAccess.Read, FileShare.None);
-        var release = Task.Run(async () =>
-        {
-            await Task.Delay(50);
-            holder.Dispose();
-        }, TestContext.Current.CancellationToken);
+        using var holder = new FileStream(SettingsFile, FileMode.Open, FileAccess.Read, FileShare.None);
 
-        var loaded = new SettingsService(_dir).Load();
-        await release;
+        var loaded = new SettingsService(_dir, waitBeforeRetry: holder.Dispose).Load();
 
         Assert.Equal(41, loaded.Volume);
         Assert.True(new SettingsService(_dir).TrySave(loaded, out _));

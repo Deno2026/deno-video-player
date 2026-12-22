@@ -27,6 +27,7 @@ public sealed class SettingsService
     private readonly string Dir;
     private readonly string FilePath;
     private readonly string? LegacyFilePath;
+    private readonly Action _waitBeforeRetry;
 
     public SettingsService()
         : this(
@@ -35,11 +36,12 @@ public sealed class SettingsService
     {
     }
 
-    internal SettingsService(string directory, string? legacyFilePath = null)
+    internal SettingsService(string directory, string? legacyFilePath = null, Action? waitBeforeRetry = null)
     {
         Dir = directory;
         FilePath = Path.Combine(directory, "settings.json");
         LegacyFilePath = legacyFilePath;
+        _waitBeforeRetry = waitBeforeRetry ?? (() => Thread.Sleep(ReadRetryDelay));
     }
 
     public AppSettings Load()
@@ -81,7 +83,7 @@ public sealed class SettingsService
             }
             catch (Exception ex) when (IsReadFailure(ex) && attempt < ReadAttempts)
             {
-                Thread.Sleep(ReadRetryDelay);
+                _waitBeforeRetry();
             }
         }
     }
