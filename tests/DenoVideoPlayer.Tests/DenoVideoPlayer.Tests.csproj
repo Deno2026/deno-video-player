@@ -30,6 +30,8 @@
 
   <ItemGroup>
     <ProjectReference Include="..\..\DenoVideoPlayer.csproj" />
+    <!-- MainWindow의 Window.Icon은 실행 중인 exe의 리소스를 찾는다. -->
+    <Resource Include="..\..\icon.ico" Link="icon.ico" />
   </ItemGroup>
 
 </Project>

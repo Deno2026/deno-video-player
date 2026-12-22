@@ -244,6 +244,7 @@
                             Content="&#xE896;"
                             Foreground="{StaticResource BrushAccent}"
                             Command="{Binding ApplyUpdateCommand}"
+                            AutomationProperties.Name="{Binding UpdateTooltip}"
                             Visibility="{Binding IsUpdateAvailable, Converter={StaticResource BoolVis}}"
                             ToolTipService.InitialShowDelay="0"
                             ToolTipService.ShowDuration="4000">
@@ -754,6 +755,7 @@
                         <Button Style="{StaticResource ShuffleToggleButton}"
                                 Content="&#xE8B1;"
                                 Command="{Binding ToggleShuffleCommand}"
+                                AutomationProperties.Name="{Binding ShuffleTooltip}"
                                 Click="OnTooltipRefreshClick"
                                 MouseLeave="OnTooltipMouseLeave"
                                 ToolTipService.InitialShowDelay="0"

@@ -157,6 +157,10 @@
         <Setter Property="FocusVisualStyle" Value="{x:Null}"/>
         <Setter Property="SnapsToDevicePixels" Value="True"/>
         <Setter Property="UseLayoutRounding" Value="True"/>
+        <!-- 글리프는 읽을 수 있는 글자가 아니라서 화면 낭독기에는 툴팁 문구를 이름으로 준다.
+             툴팁이 문자열이 아니라 ToolTip 요소인 버튼은 이름을 직접 적는다. -->
+        <Setter Property="AutomationProperties.Name"
+                Value="{Binding ToolTip, RelativeSource={RelativeSource Self}, TargetNullValue=''}"/>
         <Setter Property="Template">
             <Setter.Value>
                 <ControlTemplate TargetType="Button">
@@ -202,6 +206,8 @@
         <Setter Property="MinWidth" Value="64"/>
         <Setter Property="Height" Value="30"/>
         <Setter Property="Padding" Value="10,0"/>
+        <!-- 비워 두면 보이는 글자가 그대로 이름이 된다. -->
+        <Setter Property="AutomationProperties.Name" Value=""/>
     </Style>
 
     <!-- Dialog/context actions participate in Tab navigation. Main transport

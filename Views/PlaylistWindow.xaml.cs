@@ -16,10 +16,16 @@ internal static class VisualSearch
         while (d is not null)
         {
             if (d is T t) return t;
-            d = VisualTreeHelper.GetParent(d);
+            d = ParentOf(d);
         }
         return null;
     }
+
+    /// <summary>입력 이벤트의 출처는 TextBlock 안의 Run처럼 Visual이 아닐 수 있다. 그때는 논리 부모로 올라간다.</summary>
+    public static DependencyObject? ParentOf(DependencyObject d) =>
+        d is Visual or System.Windows.Media.Media3D.Visual3D
+            ? VisualTreeHelper.GetParent(d)
+            : LogicalTreeHelper.GetParent(d);
 }
 
 internal sealed class SlidePanelMotion
@@ -132,12 +138,14 @@ public partial class PlaylistWindow : Window
         }
     }
 
-    // ContextMenu open count — 메뉴 열린 동안 HideSlide 무시. ContextMenu는 별도
+    // 마지막으로 연 항목 메뉴 — 메뉴 열린 동안 HideSlide 무시. ContextMenu는 별도
     // popup window라 IsMouseOver=false 됨 → 메인 polling이 닫으려고 함. 그 사이에
     // 사용자가 메뉴 항목 클릭하려는데 패널이 사라져버림.
-    private int _ctxMenuOpenCount;
-    public bool IsInteractionActive => _ctxMenuOpenCount > 0 ||
-        PlaylistSortButton.ContextMenu?.IsOpen == true || IsMouseCaptureWithin;
+    // ContextMenuOpening/Closing은 메뉴가 없는 자리의 우클릭에서 짝이 맞지 않아 메뉴 자체의 상태를 본다.
+    private ContextMenu? _itemMenu;
+    private bool IsMenuOpen => _itemMenu?.IsOpen == true ||
+        PlaylistSortButton.ContextMenu?.IsOpen == true;
+    public bool IsInteractionActive => IsMenuOpen || IsMouseCaptureWithin;
     private long _acceptItemClicksAfterTick;
     private MediaItem? _pressedItem;
     private readonly SlidePanelMotion _motion;
@@ -149,12 +157,6 @@ public partial class PlaylistWindow : Window
         Width = 320;
         _motion = new SlidePanelMotion(SlideTx, Width);
         _motion.ResetHidden();
-        // ContextMenuOpening/Closing은 bubble 라우티드 이벤트라 Window 레벨에서 catch 가능.
-        AddHandler(FrameworkElement.ContextMenuOpeningEvent,
-            new ContextMenuEventHandler((_, _) => _ctxMenuOpenCount++), true);
-        AddHandler(FrameworkElement.ContextMenuClosingEvent,
-            new ContextMenuEventHandler((_, _) => { if (_ctxMenuOpenCount > 0) _ctxMenuOpenCount--; }),
-            true);
     }
 
     public void ShowSlide()
@@ -205,8 +207,7 @@ public partial class PlaylistWindow : Window
     public void HideSlide()
     {
         if (!IsShown) return;
-        if (_ctxMenuOpenCount > 0 || PlaylistSortButton.ContextMenu?.IsOpen == true)
-            return; // 메뉴 열린 동안은 닫지 않음
+        if (IsMenuOpen) return; // 메뉴 열린 동안은 닫지 않음
         _showSerial++;
         _pressedItem = null;
         IsShown = false;
@@ -247,6 +248,8 @@ public partial class PlaylistWindow : Window
     // 기존 XAML 이벤트 호환을 위해 남긴다.
     private void OnPanelEnter(object sender, MouseEventArgs e) { /* keep shown */ }
     private void OnPanelLeave(object sender, MouseEventArgs e) { /* explicit toggle */ }
+
+    private void OnItemMenuOpened(object sender, RoutedEventArgs e) => _itemMenu = (ContextMenu)sender;
 
     private void OnSortButtonClicked(object sender, RoutedEventArgs e)
     {

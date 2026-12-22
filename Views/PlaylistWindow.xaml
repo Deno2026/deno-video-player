@@ -96,7 +96,7 @@
                                 <ColumnDefinition Width="Auto"/>
                             </Grid.ColumnDefinitions>
                             <Grid.ContextMenu>
-                                <ContextMenu>
+                                <ContextMenu Opened="OnItemMenuOpened">
                                     <MenuItem Header="{DynamicResource OpenInExplorer}" Click="OnRevealInExplorer"/>
                                     <MenuItem Header="{DynamicResource CopyFilePath}" Click="OnCopyPath"/>
                                 </ContextMenu>

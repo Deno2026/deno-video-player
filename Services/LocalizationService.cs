@@ -313,7 +313,7 @@ public static class LocalizationService
         ["HelpTroubleshootingEngine"] = "재생 엔진 준비에 실패하면 실패 화면의 ‘재생 엔진 다시 시도’를 누르세요. 계속 실패하면 인터넷 연결을 확인하고 앱을 다시 실행하거나 공식 설치 파일·포터블 압축본을 새로 받아 보세요.",
         ["HelpTroubleshootingPlayback"] = "특정 파일만 열리지 않으면 손상되었거나 지원되지 않는 형식일 수 있습니다. 다른 파일을 먼저 열어 재생 엔진이 정상인지 확인하세요. 자막은 영상이 열린 상태에서 창에 끌어다 놓을 수 있습니다.",
         ["HelpTroubleshootingExport"] = "구간·오디오·비디오 저장이 처음 실패하면 인터넷 연결을 확인하고 다시 시도하세요. 앱이 FFmpeg를 자동으로 준비합니다. 준비가 반복해서 실패하면 앱을 다시 실행한 뒤 내보내기를 다시 시도하세요.",
-        ["HelpTroubleshootingRecent"] = "연결이 끊긴 외장·네트워크 파일은 최근 목록에 남습니다. 드라이브를 다시 연결해 열거나, 필요 없으면 최근 항목을 우클릭해 ‘목록에서 제거’를 선택하세요.",
+        ["HelpTroubleshootingRecent"] = "연결이 끊긴 외장·네트워크 파일은 최근 목록에 남습니다. 드라이브를 다시 연결해 열거나, 필요 없으면 최근 항목을 우클릭해 ‘이 항목 제거’를 선택하세요.",
         ["CloseHelp"] = "닫기",
     };
 
@@ -557,7 +557,7 @@ public static class LocalizationService
         ["HelpTroubleshootingEngine"] = "If playback-engine setup fails, choose Retry playback engine on the failure screen. If it continues, check your connection, restart the app, or download a fresh official installer or portable archive.",
         ["HelpTroubleshootingPlayback"] = "If only one file fails, it may be damaged or unsupported. Open a different file to confirm the playback engine works. To add subtitles, first open a video and then drop the subtitle file onto the window.",
         ["HelpTroubleshootingExport"] = "If the first clip, audio, or video export fails, check your connection and retry. The app prepares FFmpeg automatically. If setup keeps failing, restart the app and retry the export.",
-        ["HelpTroubleshootingRecent"] = "Files on a disconnected removable or network drive stay in Recent files. Reconnect the drive to open them, or right-click an entry and choose Remove from list when it is no longer needed.",
+        ["HelpTroubleshootingRecent"] = "Files on a disconnected removable or network drive stay in Recent files. Reconnect the drive to open them, or right-click an entry and choose Remove this item when it is no longer needed.",
         ["CloseHelp"] = "Close",
     };
 }

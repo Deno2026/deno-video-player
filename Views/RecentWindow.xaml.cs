@@ -21,10 +21,11 @@ public partial class RecentWindow : Window
         set => base.DataContext = value;
     }
 
-    // ContextMenu open count — PlaylistWindow와 동일 패턴. 우클릭 메뉴 떴을 때
+    // 마지막으로 연 항목 메뉴 — PlaylistWindow와 동일 패턴. 우클릭 메뉴 떴을 때
     // 메인 polling이 IsMouseOver=false라 닫지 않게.
-    private int _ctxMenuOpenCount;
-    public bool IsInteractionActive => _ctxMenuOpenCount > 0 || IsMouseCaptureWithin;
+    private ContextMenu? _itemMenu;
+    private bool IsMenuOpen => _itemMenu?.IsOpen == true;
+    public bool IsInteractionActive => IsMenuOpen || IsMouseCaptureWithin;
     private long _acceptItemClicksAfterTick;
     private RecentItem? _pressedItem;
     private readonly SlidePanelMotion _motion;
@@ -36,11 +37,6 @@ public partial class RecentWindow : Window
         Width = 340;
         _motion = new SlidePanelMotion(SlideTx, -Width);
         _motion.ResetHidden();
-        AddHandler(FrameworkElement.ContextMenuOpeningEvent,
-            new ContextMenuEventHandler((_, _) => _ctxMenuOpenCount++), true);
-        AddHandler(FrameworkElement.ContextMenuClosingEvent,
-            new ContextMenuEventHandler((_, _) => { if (_ctxMenuOpenCount > 0) _ctxMenuOpenCount--; }),
-            true);
     }
 
     public void ShowSlide()
@@ -81,7 +77,7 @@ public partial class RecentWindow : Window
     public void HideSlide()
     {
         if (!IsShown) return;
-        if (_ctxMenuOpenCount > 0) return; // 우클릭 메뉴 열린 동안은 닫지 않음
+        if (IsMenuOpen) return; // 우클릭 메뉴 열린 동안은 닫지 않음
         _showSerial++;
         _pressedItem = null;
         IsShown = false;
@@ -121,6 +117,8 @@ public partial class RecentWindow : Window
     // Hover 자동 닫기는 MainWindow가 담당한다. 최근 항목 선택 시에도 닫는다.
     private void OnPanelEnter(object sender, MouseEventArgs e) { }
     private void OnPanelLeave(object sender, MouseEventArgs e) { /* explicit toggle */ }
+
+    private void OnItemMenuOpened(object sender, RoutedEventArgs e) => _itemMenu = (ContextMenu)sender;
 
     private void OnItemPressed(object sender, MouseButtonEventArgs e)
     {

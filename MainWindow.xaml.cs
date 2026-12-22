@@ -176,7 +176,8 @@ public partial class MainWindow : Window
         DragOver  += OnDragOver;
         DragLeave += OnDragLeave;
         Drop      += OnDrop;
-        KeyDown   += OnAnyKey;
+        // InputBindings가 처리한 키는 KeyDown 핸들러에 오지 않는다. 키의 동작보다 먼저 보여야 컨트롤을 숨기는 동작은 숨긴 채로 끝난다.
+        PreviewKeyDown += OnAnyKey;
         KeyDown   += OnSpaceDown;
         PreviewKeyDown += OnFullscreenShortcutKeyDown;
         PreviewKeyUp += OnSpaceUp;
@@ -198,8 +199,7 @@ public partial class MainWindow : Window
         Deactivated += (_, _) =>
         {
             _mediaDoubleClicks.ResetPress();
-            _spaceHoldTimer?.Stop();
-            if (_spaceHeld) { _vm.Speed = _speedBeforeHold; _spaceHeld = false; }
+            EndSpaceHold();
             SyncAmbientVisualAnimations();
         };
         Activated += (_, _) => SyncAmbientVisualAnimations();
@@ -656,6 +656,7 @@ public partial class MainWindow : Window
             w = WindowState == WindowState.Normal ? Width : RestoreBounds.Width;
             h = WindowState == WindowState.Normal ? Height : RestoreBounds.Height;
         }
+        EndSpaceHold(); // Space를 누른 채 닫아도 임시 2배속이 아니라 원래 속도를 저장한다.
         _vm.PersistSettings(w, h, l, t, maximized);
         CloseStatePersisted?.Invoke();
         _vm.Dispose();
@@ -1936,14 +1937,16 @@ public partial class MainWindow : Window
     }
 
     /// <summary>
-    /// mouse X 좌표를 Slider 가로 비율로 변환해 Value로 직접 설정. anchor offset 없이 1:1.
+    /// 손잡이 중심이 mouse X 좌표에 오는 값을 Value로 직접 설정. anchor offset 없이 1:1.
     /// VolumeSlider는 TwoWay binding이라 sl.Value = ...로 set해야 ViewModel.Volume까지 전파.
     /// SeekBar는 OneWay binding이라 SetCurrentValue로 시각만 변경 (mpv time-pos 흐름 유지).
     /// </summary>
-    private static void ApplyMousePosToSlider(Slider sl, Point pos)
+    internal static void ApplyMousePosToSlider(Slider sl, Point pos)
     {
         if (sl.ActualWidth <= 0) return;
-        var ratio = Math.Clamp(pos.X / sl.ActualWidth, 0, 1);
+        // SecToX의 역산 — 손잡이 중심은 양끝에서 손잡이 반폭만큼 안쪽까지만 간다.
+        var usable = Math.Max(1, sl.ActualWidth - SeekThumbWidth);
+        var ratio = Math.Clamp((pos.X - SeekThumbHalf) / usable, 0, 1);
         var value = sl.Minimum + ratio * (sl.Maximum - sl.Minimum);
         // SeekBar는 OneWay (Mode=OneWay) — local set이 binding 끊으니 SetCurrentValue 사용.
         // VolumeSlider는 TwoWay (default) — sl.Value = value로 ViewModel.Volume까지 push.
@@ -1996,7 +1999,8 @@ public partial class MainWindow : Window
         if (_vm.Duration <= 0 || SeekBar.ActualWidth <= 0) return;
         var deltaSec = PxDeltaToSec(e.HorizontalChange);
         var cur = _vm.TrimInSec ?? 0;
-        var max = (_vm.TrimOutSec ?? _vm.Duration) - 0.1;
+        // 핸들 사이 0.1초를 둘 자리가 없으면 한계도 미디어 끝에서 멈춘다.
+        var max = Math.Clamp((_vm.TrimOutSec ?? _vm.Duration) - 0.1, 0, _vm.Duration);
         var newIn = Math.Clamp(cur + deltaSec, 0, max);
         _vm.TrimInSec = newIn;
         UpdateTrimOverlay();
@@ -2018,7 +2022,7 @@ public partial class MainWindow : Window
         if (_vm.Duration <= 0 || SeekBar.ActualWidth <= 0) return;
         var deltaSec = PxDeltaToSec(e.HorizontalChange);
         var cur = _vm.TrimOutSec ?? _vm.Duration;
-        var min = (_vm.TrimInSec ?? 0) + 0.1;
+        var min = Math.Clamp((_vm.TrimInSec ?? 0) + 0.1, 0, _vm.Duration);
         _vm.TrimOutSec = Math.Clamp(cur + deltaSec, min, _vm.Duration);
         UpdateTrimOverlay();
     }
@@ -2590,7 +2594,7 @@ public partial class MainWindow : Window
         {
             if (d is ButtonBase or Slider or Selector or TextBoxBase or ScrollBar or Thumb)
                 return true;
-            d = VisualTreeHelper.GetParent(d);
+            d = VisualSearch.ParentOf(d);
         }
         return false;
     }
@@ -2600,7 +2604,7 @@ public partial class MainWindow : Window
         while (d is not null)
         {
             if (ReferenceEquals(d, target)) return true;
-            d = VisualTreeHelper.GetParent(d);
+            d = VisualSearch.ParentOf(d);
         }
         return false;
     }
@@ -2610,7 +2614,7 @@ public partial class MainWindow : Window
         while (d is not null)
         {
             if (d is T t) return t;
-            d = VisualTreeHelper.GetParent(d);
+            d = VisualSearch.ParentOf(d);
         }
         return null;
     }
@@ -2714,16 +2718,18 @@ public partial class MainWindow : Window
     /// <summary>0.5초 안에 release → play/pause 단발. 이후 release → speed 복원.</summary>
     private void EndSpaceHoldOrToggle()
     {
-        _spaceHoldTimer?.Stop();
-        if (_spaceHeld)
-        {
-            _vm.Speed = _speedBeforeHold;
-            _spaceHeld = false;
-        }
-        else
-        {
+        if (!EndSpaceHold())
             _vm.PlayPauseCommand.Execute(null);
-        }
+    }
+
+    /// <summary>임시 2배속이었으면 누르기 전 속도로 되돌리고 true.</summary>
+    private bool EndSpaceHold()
+    {
+        _spaceHoldTimer?.Stop();
+        if (!_spaceHeld) return false;
+        _vm.Speed = _speedBeforeHold;
+        _spaceHeld = false;
+        return true;
     }
 
     // ============================================================

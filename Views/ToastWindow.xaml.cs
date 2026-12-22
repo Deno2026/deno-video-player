@@ -23,6 +23,14 @@ public partial class ToastWindow : Window
         _hideTimer.Tick += (_, _) => { _hideTimer.Stop(); FadeOut(); };
     }
 
+    protected override void OnSourceInitialized(EventArgs e)
+    {
+        base.OnSourceInitialized(e);
+        if (Owner is null) return;
+        Owner.LocationChanged += (_, _) => SyncToOwner();
+        Owner.SizeChanged += (_, _) => SyncToOwner();
+    }
+
     public void Show(string message)
     {
         ToastText.Text = message;
