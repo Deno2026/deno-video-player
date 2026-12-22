@@ -181,4 +181,36 @@ public sealed class RuntimeDependencyServiceTests : IDisposable
 
         Assert.Equal("True", File.ReadAllText(seen).Trim());
     }
+
+    [Fact]
+    public async Task FetcherCanCheckDownloadsWhenTheAppWasStartedFromPowerShell7()
+    {
+        // Stands in for the PowerShell 7 copy of the module, which Windows PowerShell cannot load.
+        var pwshModules = Path.Combine(_dir, "pwsh-modules");
+        var utility = Path.Combine(pwshModules, "Microsoft.PowerShell.Utility");
+        Directory.CreateDirectory(utility);
+        File.WriteAllText(Path.Combine(utility, "Microsoft.PowerShell.Utility.psd1"),
+            "@{ ModuleVersion = '7.0.0.0'; GUID = '1da87e53-152b-403e-98dc-74d7b4d63d59'; CompatiblePSEditions = @('Core'); " +
+            "PowerShellVersion = '3.0'; NestedModules = 'Microsoft.PowerShell.Commands.Utility.dll'; CmdletsToExport = @('Get-FileHash') }");
+        var script = Path.Combine(_dir, "fetch.ps1");
+        var hashFile = Path.Combine(_dir, "hash.txt");
+        File.WriteAllText(script,
+            $"param([string]$Dest)\nSet-Content -LiteralPath '{hashFile}' -Value (Get-FileHash -LiteralPath $PSCommandPath -Algorithm SHA256).Hash\nexit 0");
+        var inherited = Environment.GetEnvironmentVariable("PSModulePath");
+        Environment.SetEnvironmentVariable("PSModulePath", pwshModules + ";" + inherited);
+        try
+        {
+            await RuntimeDependencyService.RunFetcherAsync(
+                "test", script, Path.Combine(_dir, "dest"), Path.Combine(_dir, "dest", "mpv.exe"), "--version",
+                TimeSpan.FromMinutes(1), TestContext.Current.CancellationToken);
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable("PSModulePath", inherited);
+        }
+
+        Assert.True(File.Exists(hashFile), "the fetcher could not run Get-FileHash");
+        Assert.Equal(Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(File.ReadAllBytes(script))),
+            File.ReadAllText(hashFile).Trim());
+    }
 }

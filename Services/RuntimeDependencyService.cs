@@ -172,6 +172,9 @@ public static class RuntimeDependencyService
             StandardErrorEncoding = Encoding.UTF8,
             WorkingDirectory = AppContext.BaseDirectory,
         };
+        // PowerShell 7에서 켠 앱은 PowerShell 7 모듈 경로를 물려받는다. Windows PowerShell이 그 경로의
+        // Microsoft.PowerShell.Utility를 먼저 고르면 Get-FileHash를 쓸 수 없으므로 자기 기본 경로를 쓰게 한다.
+        psi.Environment.Remove("PSModulePath");
         psi.ArgumentList.Add("-NoProfile");
         psi.ArgumentList.Add("-ExecutionPolicy");
         psi.ArgumentList.Add("Bypass");
