@@ -25,7 +25,7 @@ internal sealed class SingleInstance : IDisposable
     private readonly string _mutexName;
     private readonly string _pipeName;
     private readonly TimeSpan _handOffWindow;
-    private readonly int _connectTimeoutMs;
+    private readonly Func<string[], bool> _sendArgs;
     private Mutex? _mutex;
     private bool _ownsMutex;
     private CancellationTokenSource? _cts;
@@ -35,12 +35,12 @@ internal sealed class SingleInstance : IDisposable
     public SingleInstance() : this(DefaultMutexName, DefaultPipeName) { }
 
     internal SingleInstance(string mutexName, string pipeName,
-        TimeSpan? handOffWindow = null, int connectTimeoutMs = DefaultConnectTimeoutMs)
+        TimeSpan? handOffWindow = null, Func<string[], bool>? sendArgs = null)
     {
         _mutexName = mutexName;
         _pipeName = pipeName;
         _handOffWindow = handOffWindow ?? DefaultHandOffWindow;
-        _connectTimeoutMs = connectTimeoutMs;
+        _sendArgs = sendArgs ?? TrySendArgs;
     }
 
     internal int PipeCreateAttempts => Volatile.Read(ref _pipeCreateAttempts);
@@ -88,7 +88,7 @@ internal sealed class SingleInstance : IDisposable
         var elapsed = Stopwatch.StartNew();
         while (!TryAcquire(TimeSpan.Zero))
         {
-            if (TrySendArgs(args)) return false;
+            if (_sendArgs(args)) return false;
             // 연결 시도(최대 1초) 중에 소유자가 놓았을 수 있으니 마감 확인 전에 한 번 더 잡아 본다.
             if (TryAcquire(ClaimRetryDelay)) break;
             if (elapsed.Elapsed >= _handOffWindow) return false;
@@ -189,7 +189,7 @@ internal sealed class SingleInstance : IDisposable
         {
             using var client = new NamedPipeClientStream(
                 ".", _pipeName, PipeDirection.Out, PipeOptions.CurrentUserOnly);
-            client.Connect(_connectTimeoutMs);
+            client.Connect(DefaultConnectTimeoutMs);
             using var writer = new StreamWriter(client, new UTF8Encoding(false)) { AutoFlush = true, NewLine = "\n" };
             writer.WriteLine(JsonSerializer.Serialize(args));
             return true;
