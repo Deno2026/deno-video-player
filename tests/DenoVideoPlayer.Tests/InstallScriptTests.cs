@@ -87,6 +87,9 @@ public sealed class InstallScriptTests : IDisposable
         using (var registered = _root.CreateSubKey(@"Software\RegisteredApplications", writable: true))
             registered.SetValue("Other Player", @"Software\OtherPlayer\Capabilities");
         await RunSetupAsync(copy);
+        // Left by a version of this same copy from before the player was renamed.
+        using (var former = _root.CreateSubKey(@"Software\Classes\Applications\DenoPlayer.exe\shell\open\command", writable: true))
+            former.SetValue("", $"\"{Path.Combine(copy, "DenoPlayer.exe")}\" \"%1\"");
         Assert.NotNull(OpenCommand(FileAssociationService.VideoProgId));
         Assert.True(File.Exists(DesktopShortcut));
 
@@ -139,6 +142,7 @@ public sealed class InstallScriptTests : IDisposable
     [Theory]
     [InlineData(null)]
     [InlineData("{ not json")]
+    [InlineData("{\"registeredExtensions\":false}")]
     public async Task SetupWithoutReadableSettingsRegistersVideoAndAudio(string? settings)
     {
         var copy = NewCopy("Portable [1]");

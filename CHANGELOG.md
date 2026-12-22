@@ -2,6 +2,53 @@
 
 Dates are KST (UTC+9).
 
+## [0.5.7] - 2026-12-23
+
+### Opening files and playback
+- A file or folder opened while the playback engine is still being prepared now
+  plays as soon as it is ready, instead of ending on an error screen.
+- Choosing a missing or unsupported file no longer hides the video that is
+  playing; it keeps playing and a message explains what went wrong.
+- The audio screen says whether the track is playing, paused, or finished, and
+  its animation stops with the music.
+- With nothing open, the seek bar is empty and the button shows Play.
+- A pause pressed while a file is loading is kept, a seek drag never jumps into
+  the next track, and the time stays correct when an arrow key follows a click
+  on the seek bar while paused.
+- The loading card is visible when a video takes more than a second to open.
+- Clicking a volume or seek handle no longer moves it away from the pointer.
+
+### Clip editing and export
+- Cancelling the editor stops the running export and keeps the existing file.
+- A finished export clears only the range it saved, not a range set since.
+- `PageUp`, `PageDown` and `Ctrl`+arrow no longer switch files, and discard the
+  range, while editing.
+- Fixed errors when dragging handles near the ends or in very short files, and
+  when using the mouse wheel over the range text.
+- If the playback engine restarts while editing, the preview continues inside
+  the range.
+
+### Window
+- Right-clicking an empty part of a side panel no longer keeps it stuck open.
+- Any shortcut brings hidden fullscreen controls back, and messages follow the
+  window when it moves.
+- Closing the window while holding `Space` no longer saves the temporary 2x
+  speed.
+- Icon buttons have names that screen readers can read.
+
+### Windows integration and setup
+- Files opened from a second launch reach a player running with different
+  administrator rights, relative paths open the right file, and a message
+  appears if the file cannot be passed on.
+- `UNINSTALL.bat` leaves another installation's file associations and shortcuts
+  alone, and `START_HERE.bat` keeps the file types chosen in Settings.
+- The portable version works in folders with brackets in their names, removes
+  leftovers of interrupted FFmpeg downloads, and retries a timed-out update
+  check after an hour.
+- Download errors are readable on Korean and other non-English Windows.
+- The update prompt acts on the version it shows.
+- The packaged guides include their images.
+
 ## [0.5.6] - 2026-12-23
 
 ### Playback engine downloads

@@ -26,6 +26,14 @@ internal static class VisualSearch
         d is Visual or System.Windows.Media.Media3D.Visual3D
             ? VisualTreeHelper.GetParent(d)
             : LogicalTreeHelper.GetParent(d);
+
+    /// <summary>우클릭한 자리에서 열릴 메뉴. 항목 메뉴뿐 아니라 ScrollBar가 열 때만 만드는 WPF 기본 메뉴도 잡는다.</summary>
+    public static ContextMenu? MenuAt(object source)
+    {
+        for (var d = source as DependencyObject; d is not null; d = ParentOf(d))
+            if (d is FrameworkElement { ContextMenu: { } menu }) return menu;
+        return null;
+    }
 }
 
 internal sealed class SlidePanelMotion
@@ -138,12 +146,12 @@ public partial class PlaylistWindow : Window
         }
     }
 
-    // 마지막으로 연 항목 메뉴 — 메뉴 열린 동안 HideSlide 무시. ContextMenu는 별도
+    // 마지막 우클릭 메뉴 — 메뉴 열린 동안 HideSlide 무시. ContextMenu는 별도
     // popup window라 IsMouseOver=false 됨 → 메인 polling이 닫으려고 함. 그 사이에
     // 사용자가 메뉴 항목 클릭하려는데 패널이 사라져버림.
     // ContextMenuOpening/Closing은 메뉴가 없는 자리의 우클릭에서 짝이 맞지 않아 메뉴 자체의 상태를 본다.
-    private ContextMenu? _itemMenu;
-    private bool IsMenuOpen => _itemMenu?.IsOpen == true ||
+    private ContextMenu? _rightClickMenu;
+    private bool IsMenuOpen => _rightClickMenu?.IsOpen == true ||
         PlaylistSortButton.ContextMenu?.IsOpen == true;
     public bool IsInteractionActive => IsMenuOpen || IsMouseCaptureWithin;
     private long _acceptItemClicksAfterTick;
@@ -157,6 +165,8 @@ public partial class PlaylistWindow : Window
         Width = 320;
         _motion = new SlidePanelMotion(SlideTx, Width);
         _motion.ResetHidden();
+        AddHandler(ContextMenuOpeningEvent,
+            new ContextMenuEventHandler((_, e) => _rightClickMenu = VisualSearch.MenuAt(e.OriginalSource)), true);
     }
 
     public void ShowSlide()
@@ -248,8 +258,6 @@ public partial class PlaylistWindow : Window
     // 기존 XAML 이벤트 호환을 위해 남긴다.
     private void OnPanelEnter(object sender, MouseEventArgs e) { /* keep shown */ }
     private void OnPanelLeave(object sender, MouseEventArgs e) { /* explicit toggle */ }
-
-    private void OnItemMenuOpened(object sender, RoutedEventArgs e) => _itemMenu = (ContextMenu)sender;
 
     private void OnSortButtonClicked(object sender, RoutedEventArgs e)
     {

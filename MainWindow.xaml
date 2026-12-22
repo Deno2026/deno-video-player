@@ -599,7 +599,7 @@
                         <Slider x:Name="SeekBar"
                                 Style="{StaticResource SeekSlider}"
                                 Minimum="0"
-                                Maximum="{Binding Duration}"
+                                Maximum="{Binding SeekMaximum}"
                                 Value="{Binding TimePos, Mode=OneWay}"
                                 IsEnabled="{Binding HasMedia}"
                                 PreviewMouseLeftButtonDown="OnSeekDown"
@@ -719,7 +719,7 @@
                             </Button.Style>
                         </Button>
                         <Button Style="{StaticResource PrimaryIconButton}"
-                                Content="{Binding IsPaused, Converter={StaticResource PlayIcon}}"
+                                Content="{Binding ShowsPlayIcon, Converter={StaticResource PlayIcon}}"
                                 ToolTip="{DynamicResource TooltipPlayPause}"
                                 Command="{Binding PlayPauseCommand}"
                                 Margin="2,0"/>

@@ -512,9 +512,7 @@ public sealed class PlaybackSeekTests
             if (meanwhile == "anotherFile")
             {
                 vm.OpenPath(files[1]);
-                vm.Duration = 10;
-                vm.ToggleTrimModeCommand.Execute(null);
-                vm.CancelTrimModeCommand.Execute(null); // 새 파일의 편집만 취소한다
+                vm.CancelTrimModeCommand.Execute(null); // 새 파일에서 누른 Esc
                 vm.TimePos = 1;
                 vm.SetTrimInCommand.Execute(null);
                 vm.TimePos = 4;
@@ -761,6 +759,54 @@ public sealed class PlaybackSeekTests
             Assert.Equal(files[0], vm.CurrentMedia!.FullPath);
             Assert.StartsWith(reason, Assert.Single(toasts));
         });
+
+    [Fact]
+    public Task AnUnplayableChoiceAfterTheEndShowsTheErrorScreen() => WithPlayer(async (vm, mpv, files) =>
+    {
+        await OpenAndLoad(vm, mpv, files[1]);
+        await mpv.EndOfFileAsync();
+        await Until(() => vm.IsAtEnd);
+
+        vm.OpenPath(Path.Combine(Path.GetDirectoryName(files[1])!, "missing.mp4"));
+
+        Assert.Equal(PlayerState.Failed, vm.State);
+        Assert.StartsWith("파일을 찾을 수 없습니다: ", vm.StatusMessage);
+    });
+
+    [Fact]
+    public Task AFolderThatDisappearsWhileTheEngineStartsLeavesThePreparingScreen() => WithPlayer(async (vm, mpv, files) =>
+    {
+        var folder = Directory.CreateDirectory(Path.Combine(Path.GetDirectoryName(files[0])!, "unplugged")).FullName;
+        vm.IsEngineStarting = true;
+        vm.State = PlayerState.Loading; // 준비 화면
+        vm.TryOpenDroppedFiles([folder]);
+        Directory.Delete(folder);
+
+        Assert.True(await vm.ConnectIpcAsync());
+        vm.CompleteEngineStart();
+
+        Assert.Equal(PlayerState.NoFile, vm.State);
+    }, connect: false);
+
+    [Fact]
+    public Task ATrackThatEndedWhileItsFolderIsStillReadShowsThatItEnded() => WithPlayer(async (vm, mpv, files) =>
+    {
+        var empty = Directory.CreateDirectory(Path.Combine(Path.GetDirectoryName(files[2])!, "empty")).FullName;
+        vm.OpenPath(files[2]);
+        Set(vm, "_activeMpvPath", files[2]);
+        mpv.MarkIdle();
+        Invoke(vm, "OnEndFile", "eof");
+        Assert.Equal("재생이 끝났습니다", vm.AudioStatus);
+        Assert.True(vm.ShowsPlayIcon);
+
+        vm.TryOpenDroppedFiles([empty]); // 기다리던 목록을 버리지만 새로 열 것은 없다
+        await vm.FolderOpen;
+        await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
+
+        Assert.Equal("재생이 끝났습니다", vm.AudioStatus);
+        Assert.True(vm.IsPaused);
+        Assert.Single(mpv.Loads);
+    });
 
     [Fact]
     public Task OnlyASlowLoadUncoversTheLoadingCard() => WithPlayer(async (vm, mpv, files) =>

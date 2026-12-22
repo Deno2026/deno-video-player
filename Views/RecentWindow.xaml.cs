@@ -21,10 +21,10 @@ public partial class RecentWindow : Window
         set => base.DataContext = value;
     }
 
-    // 마지막으로 연 항목 메뉴 — PlaylistWindow와 동일 패턴. 우클릭 메뉴 떴을 때
+    // 마지막 우클릭 메뉴 — PlaylistWindow와 동일 패턴. 우클릭 메뉴 떴을 때
     // 메인 polling이 IsMouseOver=false라 닫지 않게.
-    private ContextMenu? _itemMenu;
-    private bool IsMenuOpen => _itemMenu?.IsOpen == true;
+    private ContextMenu? _rightClickMenu;
+    private bool IsMenuOpen => _rightClickMenu?.IsOpen == true;
     public bool IsInteractionActive => IsMenuOpen || IsMouseCaptureWithin;
     private long _acceptItemClicksAfterTick;
     private RecentItem? _pressedItem;
@@ -37,6 +37,8 @@ public partial class RecentWindow : Window
         Width = 340;
         _motion = new SlidePanelMotion(SlideTx, -Width);
         _motion.ResetHidden();
+        AddHandler(ContextMenuOpeningEvent,
+            new ContextMenuEventHandler((_, e) => _rightClickMenu = VisualSearch.MenuAt(e.OriginalSource)), true);
     }
 
     public void ShowSlide()
@@ -117,8 +119,6 @@ public partial class RecentWindow : Window
     // Hover 자동 닫기는 MainWindow가 담당한다. 최근 항목 선택 시에도 닫는다.
     private void OnPanelEnter(object sender, MouseEventArgs e) { }
     private void OnPanelLeave(object sender, MouseEventArgs e) { /* explicit toggle */ }
-
-    private void OnItemMenuOpened(object sender, RoutedEventArgs e) => _itemMenu = (ContextMenu)sender;
 
     private void OnItemPressed(object sender, MouseButtonEventArgs e)
     {

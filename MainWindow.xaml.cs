@@ -235,7 +235,7 @@ public partial class MainWindow : Window
                     ApplyChromeVisibilityForCurrentState();
                     break;
                 case nameof(MainViewModel.IsAudioPlayback):
-                case nameof(MainViewModel.IsPaused):
+                case nameof(MainViewModel.AudioStatus):
                 case nameof(MainViewModel.IsLoading):
                     SyncAmbientVisualAnimations();
                     break;
@@ -1556,7 +1556,7 @@ public partial class MainWindow : Window
     private void SyncAmbientVisualAnimations()
     {
         var canAnimate = !_closing && IsVisible && IsActive && WindowState != WindowState.Minimized;
-        SetAudioAnimation(canAnimate && _vm.IsAudioPlayback && !_vm.IsPaused);
+        SetAudioAnimation(canAnimate && _vm.IsAudioPlayback && !_vm.IsPaused && !_vm.IsAtEnd);
         SetLoadingAnimation(canAnimate && _vm.IsLoading);
     }
 
@@ -1864,8 +1864,8 @@ public partial class MainWindow : Window
     private void OnSeekDown(object sender, MouseButtonEventArgs e)
     {
         if (sender is not Slider sl) return;
-        // 편집 모드일 땐 SeekBar drag/click 막음 — IN/OUT 핸들만 사용
-        if (_vm.IsTrimMode) { e.Handled = true; return; }
+        // 편집 모드일 땐 SeekBar drag/click 막음 — IN/OUT 핸들만 사용. 길이를 모르면 옮겨 갈 위치도 없다.
+        if (_vm.IsTrimMode || _vm.Duration <= 0) { e.Handled = true; return; }
         sl.CaptureMouse();
         ApplyMousePosToSlider(sl, e.GetPosition(sl)); // 즉시 클릭 지점으로 점프
         SeekDrag.Press(sl.Value);

@@ -1,6 +1,7 @@
 using System.Reflection;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
 using System.Windows.Media;
 using DenoVideoPlayer.Models;
 using DenoVideoPlayer.Services;
@@ -63,6 +64,24 @@ public sealed class OwnedWindowTests(WindowHost host)
         menu.IsOpen = false;
         panel.HideSlide();
         Assert.False(panel.IsInteractionActive);
+        Assert.False(panel.IsShown);
+    });
+
+    [Fact]
+    public Task RecentPanelStaysOpenWhileItsScrollBarMenuIsOpen() => WithRecentPanel((panel, _) =>
+    {
+        var scrollBar = VisualDescendants(panel).OfType<ScrollBar>().First();
+
+        RightClick(scrollBar);
+        var menu = scrollBar.ContextMenu!;
+        menu.Opacity = 0;
+        menu.PlacementTarget = scrollBar;
+        menu.IsOpen = true;
+        panel.HideSlide();
+        Assert.True(panel.IsShown);
+
+        menu.IsOpen = false;
+        panel.HideSlide();
         Assert.False(panel.IsShown);
     });
 

@@ -34,6 +34,14 @@ public sealed class PlayerWindowTests(WindowHost host)
     });
 
     [Fact]
+    public Task WithNothingOpenTheSeekBarIsEmptyAndThePlayButtonOffersPlay() => host.RunPlayer(new(), (window, vm, _) =>
+    {
+        Assert.True(ThumbCentre(window.SeekBar) < window.SeekBar.ActualWidth / 2);
+        Assert.True(vm.ShowsPlayIcon);
+        return Task.CompletedTask;
+    });
+
+    [Fact]
     public Task PressingASliderPutsTheThumbCentreUnderThePointer() => host.RunPlayer(new(), (window, vm, _) =>
     {
         vm.Duration = 7200;

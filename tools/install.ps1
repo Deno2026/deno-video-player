@@ -130,10 +130,10 @@ function Find-Exe {
 function Get-SelectedExtensions {
     foreach ($folder in 'DenoVideoPlayer', 'DenoPlayer') {
         $path = Join-Path $AppDataDir "$folder\settings.json"
-        if (-not (Test-Path -LiteralPath $path)) { continue }
         try {
+            if (-not (Test-Path -LiteralPath $path)) { continue }
             $saved = (Get-Content -LiteralPath $path -Raw -Encoding UTF8 | ConvertFrom-Json).registeredExtensions
-            if ($null -eq $saved) { break }
+            if ($saved -isnot [array]) { break }
             $chosen = @($saved | ForEach-Object { '.' + ([string]$_).Trim().TrimStart('.') })
             return @($AllExt | Where-Object { $chosen -contains $_ })
         } catch {
@@ -376,7 +376,9 @@ function Test-OwnExecutable([string]$reference) {
         $executable = if ($end -lt 0) { $executable.Substring(1) } else { $executable.Substring(1, $end - 1) }
     }
     try { $full = [IO.Path]::GetFullPath($executable) } catch { return $false }
-    $own = if ($ExePath) { $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($ExePath) } else { $ExeCandidates }
+    $own = @(if ($ExePath) { $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($ExePath) } else { $ExeCandidates })
+    # A copy updated in place may still be registered under the player's former file name.
+    $own += $own | ForEach-Object { Join-Path (Split-Path $_ -Parent) 'DenoPlayer.exe' }
     # Both sides go through GetFullPath, which also expands 8.3 short names.
     return @($own | ForEach-Object { [IO.Path]::GetFullPath($_) }) -contains $full
 }

@@ -206,7 +206,7 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
         {
             if (!IsTrimMode) return;
             // 편집을 직접 취소할 때만 내보내기를 멈춘다. 다른 파일로 넘어가는 것은 취소가 아니다.
-            if (ReferenceEquals(_exportMedia, CurrentMedia)) _exportCts?.Cancel();
+            _exportCts?.Cancel();
             IsTrimMode = false;
             TrimInSec = null; TrimOutSec = null;
             _ = _ipc.ClearAbLoop();
@@ -314,6 +314,7 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
                 FailureKind = PlayerFailureKind.None;
             if (value == PlayerState.Loading) WatchSlowLoad();
             else _isSlowLoad = false;
+            Raise(nameof(ShowsPlayIcon));
             Raise(nameof(IsAudioPlayback));
             Raise(nameof(IsVideoSurfaceVisible));
             Raise(nameof(IsFirstRunPreparing));
@@ -434,8 +435,12 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
         State is PlayerState.Playing or PlayerState.Paused or PlayerState.Ready or PlayerState.Loading;
 
     public string AudioStatus => L(
-        !IsPaused ? "AudioPlaying" :
-        IsAtEnd ? "AudioEnded" : "AudioPaused");
+        IsAtEnd ? "AudioEnded" :
+        IsPaused ? "AudioPaused" : "AudioPlaying");
+
+    /// <summary>재생 버튼이 ▶ 모양이어야 하는 때 — 재생 중인 것이 없으면 모두 해당한다.</summary>
+    public bool ShowsPlayIcon => IsPaused || IsAtEnd ||
+        State is PlayerState.NoFile or PlayerState.Dragging or PlayerState.Failed;
 
     /// <summary>mpv child hwnd를 보여야 할 조건 — 비디오/이미지일 때만. 오디오는 Hidden.</summary>
     public bool IsVideoSurfaceVisible =>
@@ -505,8 +510,15 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
     public double Duration
     {
         get => _duration;
-        set { if (Set(ref _duration, value)) Raise(nameof(DurationDisplay)); }
+        set
+        {
+            if (!Set(ref _duration, value)) return;
+            Raise(nameof(DurationDisplay));
+            Raise(nameof(SeekMaximum));
+        }
     }
+    /// <summary>WPF Slider는 최댓값이 0이면 막대를 꽉 채워 그린다. 길이를 모를 때는 빈 막대로 둔다.</summary>
+    public double SeekMaximum => _duration > 0 ? _duration : 1;
     public string DurationDisplay => TimeFormat.Seconds(_duration);
 
     private bool _isPaused;
@@ -517,6 +529,7 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
         {
             if (!Set(ref _isPaused, value)) return;
             Raise(nameof(AudioStatus));
+            Raise(nameof(ShowsPlayIcon));
             if (State is PlayerState.Playing or PlayerState.Paused or PlayerState.Ready)
                 State = value ? PlayerState.Paused : PlayerState.Playing;
         }
@@ -1089,7 +1102,6 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
     internal Func<Microsoft.Win32.SaveFileDialog, string?> PickTrimOutput { get; set; }
         = dialog => dialog.ShowDialog() == true ? dialog.FileName : null;
     private CancellationTokenSource? _exportCts;
-    private MediaItem? _exportMedia;
 
     // 창을 닫아서 멈춘 것은 알리지 않는다.
     private void ReportExportCanceled()
@@ -1117,7 +1129,6 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
         RaiseTrimExportCommands();
         using var export = CancellationTokenSource.CreateLinkedTokenSource(_lifetimeCts.Token);
         _exportCts = export;
-        _exportMedia = media;
         try
         {
             // ffmpeg 확인은 백그라운드에서 돌기 때문에 그 사이 창이 닫혔을 수 있다. 닫힌 뒤 대화상자를 띄우지 않는다.
@@ -1215,7 +1226,6 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
         finally
         {
             _exportCts = null;
-            _exportMedia = null;
             _trimBusy = false;
             RaiseTrimExportCommands();
         }
@@ -1390,7 +1400,7 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
     }
 
     private bool HasPlayableMedia =>
-        CurrentMedia is not null && _ipc.IsConnected &&
+        CurrentMedia is not null && _ipc.IsConnected && !IsAtEnd &&
         State is PlayerState.Playing or PlayerState.Paused or PlayerState.Ready or PlayerState.Loading;
 
     // 재생 중인 것이 있으면 화면과 소리를 그대로 두고 이유만 알린다.
@@ -1496,8 +1506,7 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
             if (requestRevision == _openRequestRevision)
             {
                 // The selected media can still play even when folder enumeration fails.
-                _pendingPlaylistMedia = null;
-                _pendingPlaylistEndReason = null;
+                CancelPendingPlaylist();
                 Toast?.Invoke(LF("OpenFolderFailed", ex.Message));
             }
         }
@@ -1513,7 +1522,10 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
         _playlistLoadCts?.Cancel(); // The owning async operation disposes its CTS.
         _playlistLoadCts = null;
         _pendingPlaylistMedia = null;
+        if (_pendingPlaylistEndReason is null) return;
+        // 목록을 기다리던 자동 다음 곡이 사라졌으니, 이미 끝난 파일은 끝난 상태로 둔다.
         _pendingPlaylistEndReason = null;
+        EnterEndedState();
     }
 
     private void RaisePlaylistNavigation()
@@ -1537,7 +1549,13 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
                 catch { return path; }
             })
             .ToArray();
-        if (validDirectories.Length == 0) return;
+        if (validDirectories.Length == 0)
+        {
+            // 엔진을 기다리는 사이 폴더가 사라졌다(드라이브 분리 등).
+            Toast?.Invoke(L("NoPlayableMediaInFolder"));
+            LeavePreparingScreen();
+            return;
+        }
 
         BeginUserChoice();
         if (IsEngineStarting)
@@ -1606,7 +1624,8 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
         }
 
         if (_lifetimeCts.IsCancellationRequested) return;
-        OnUi(() =>
+        // 금방 끝난 폴더도 지금 처리 중인 입력 뒤에 반영한다. 그 입력에서 고른 것이 더 새 선택이다.
+        _ = _ui.BeginInvoke(() =>
         {
             if (_lifetimeCts.IsCancellationRequested) return;
             if (requestRevision != Volatile.Read(ref _openRequestRevision) ||
@@ -1960,7 +1979,12 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
     public bool IsAtEnd
     {
         get => _isAtEnd;
-        set { if (Set(ref _isAtEnd, value)) Raise(nameof(AudioStatus)); }
+        set
+        {
+            if (!Set(ref _isAtEnd, value)) return;
+            Raise(nameof(AudioStatus));
+            Raise(nameof(ShowsPlayIcon));
+        }
     }
 
     private int _seekRevision;

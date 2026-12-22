@@ -31,6 +31,12 @@ public partial class ToastWindow : Window
         Owner.SizeChanged += (_, _) => SyncToOwner();
     }
 
+    protected override void OnClosed(EventArgs e)
+    {
+        _hideTimer.Stop();
+        base.OnClosed(e);
+    }
+
     public void Show(string message)
     {
         ToastText.Text = message;

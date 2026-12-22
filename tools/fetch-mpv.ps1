@@ -74,7 +74,8 @@ function Find-7Zip {
 function Install-FileAtomically([string]$Source, [string]$Destination) {
     $dir = Split-Path $Destination -Parent
     New-Item -ItemType Directory -Path $dir -Force | Out-Null
-    $temp = Join-Path $dir ('.' + [IO.Path]::GetFileName($Destination) + '.' + [Guid]::NewGuid().ToString('N') + '.tmp')
+    # $work is on the same volume and is cleared by the next run if this one is killed mid-copy.
+    $temp = Join-Path $work ([IO.Path]::GetFileName($Destination) + '.' + [Guid]::NewGuid().ToString('N') + '.tmp')
     $backup = $temp + '.bak'
     try {
         Copy-Item -LiteralPath $Source -Destination $temp -Force

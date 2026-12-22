@@ -100,13 +100,21 @@ public sealed class SingleInstanceTests : IDisposable
         Assert.True(first.Run(() => owner.TryClaim(Array.Empty<string>())));
         owner.ArgsReceived += args => received.TrySetResult(args);
 
+        var dashed = "-" + Guid.NewGuid().ToString("N") + ".mp4";
+        var dashedPath = Path.Combine(Environment.CurrentDirectory, dashed);
         var launched = NewInstance(second);
-        Assert.False(second.Run(() => launched.TryClaim(
-            ["--option", @"media\clip.mp4", "https://example.invalid/clip.mp4", @"C:\media\clip.mp4"])));
+        File.WriteAllBytes(dashedPath, []);
+        try
+        {
+            Assert.False(second.Run(() => launched.TryClaim(
+                [dashed, "--option", @"media\clip.mp4", "https://example.invalid/clip.mp4", @"C:\media\clip.mp4"])));
+        }
+        finally { File.Delete(dashedPath); }
 
         Assert.Equal(
             new[]
             {
+                dashedPath,
                 "--option",
                 Path.Combine(Environment.CurrentDirectory, "media", "clip.mp4"),
                 "https://example.invalid/clip.mp4",

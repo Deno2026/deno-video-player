@@ -121,9 +121,10 @@ internal sealed class SingleInstance : IDisposable
     }
 
     // 받는 쪽은 상대 경로를 자기 작업 폴더에서 찾으므로 보내기 전에 여기서 푼다. 옵션과 URL은 그대로 둔다.
+    // 이름이 '-'로 시작하는 파일은 옵션이 아니다.
     private static string ResolvePathArgument(string argument)
         => string.IsNullOrWhiteSpace(argument)
-           || argument.StartsWith('-')
+           || (argument.StartsWith('-') && !File.Exists(argument))
            || (Uri.TryCreate(argument, UriKind.Absolute, out var uri) && !uri.IsFile)
             ? argument
             : Path.GetFullPath(argument);

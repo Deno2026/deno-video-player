@@ -61,7 +61,7 @@
                                 <ColumnDefinition Width="*"/>
                             </Grid.ColumnDefinitions>
                             <Grid.ContextMenu>
-                                <ContextMenu Opened="OnItemMenuOpened">
+                                <ContextMenu>
                                     <MenuItem Header="{DynamicResource OpenInExplorer}" Click="OnRevealInExplorer"/>
                                     <MenuItem Header="{DynamicResource CopyFilePath}" Click="OnCopyPath"/>
                                     <Separator/>
