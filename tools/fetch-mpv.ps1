@@ -4,14 +4,14 @@
   Fetches mpv.exe into runtime\mpv\ for Deno Video Player.
 
 .DESCRIPTION
-  mpv does not host an "official" Windows static build directly.
-  This script grabs the latest x86_64 build from a community release
-  (zhongfly/mpv-winbuild by default), extracts it, and keeps mpv.exe
-  (and any sibling DLLs) under runtime\mpv\.
+  Downloads the mpv build published with Deno Video Player releases
+  (upstream mpv plus tools\mpv-patches, verified against a pinned SHA-256),
+  extracts it, and keeps mpv.exe (and any sibling DLLs) under runtime\mpv\.
+  If that build cannot be installed, it falls back to the latest x86_64
+  community build from zhongfly/mpv-winbuild, unless -DenoBuildOnly is set.
 
-  mpv itself is GPLv2+ / LGPLv2.1+. This repository does NOT redistribute
-  mpv binaries; this script merely automates the download the user
-  would otherwise perform manually.
+  mpv itself is GPLv2+ / LGPLv2.1+. See tools\mpv-patches\README.md for the
+  patch and the exact sources of the Deno build.
 
 .NOTES
   Run from PowerShell:
@@ -26,6 +26,9 @@ param(
     [string]$Repo  = "mpv-winbuild",
     [string]$Dest  = "",
     [string]$Match = "mpv-x86_64-(?!.*v3-).*\.7z$",
+    [string]$DenoBuildUrl = "https://github.com/Deno2026/deno-video-player/releases/download/v0.5.5/mpv-deno-x86_64-v0.42.0-298-g98a00b207.7z",
+    [string]$DenoBuildSha256 = "ba0d615a41ab63d74e38cf1ff635d16d373fc68d6cb952059d6653e130c5d07d",
+    [switch]$DenoBuildOnly,  # fail instead of falling back to the community build
     [switch]$SkipIfExists  # skip download if mpv.exe already exists in Dest
 )
 
@@ -79,15 +82,18 @@ function Install-FileAtomically([string]$Source, [string]$Destination) {
     }
 }
 
-function Assert-GitHubAssetDigest($Asset, [string]$Path) {
+function Get-GitHubAssetSha256($Asset) {
     $digest = [string]$Asset.digest
     if ([string]::IsNullOrWhiteSpace($digest) -or -not $digest.StartsWith('sha256:')) {
         throw "GitHub did not provide a SHA-256 digest for $($Asset.name). Existing runtime was left unchanged."
     }
-    $expected = $digest.Substring('sha256:'.Length).ToUpperInvariant()
+    return $digest.Substring('sha256:'.Length)
+}
+
+function Assert-Sha256([string]$Name, [string]$Path, [string]$Expected) {
     $actual = (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash.ToUpperInvariant()
-    if ($actual -ne $expected) {
-        throw "SHA-256 verification failed for $($Asset.name). Existing runtime was left unchanged."
+    if ($actual -ne $Expected.ToUpperInvariant()) {
+        throw "SHA-256 verification failed for $Name. Existing runtime was left unchanged."
     }
     Write-Host ">>> SHA-256 verified." -ForegroundColor DarkGreen
 }
@@ -164,58 +170,71 @@ function Get-LatestReleaseAsset([string]$Owner, [string]$Repo, [string]$Match, $
     return $rel.assets | Where-Object { $_.name -match $Match } | Select-Object -First 1
 }
 
-Write-Host ">>> Resolving latest mpv release from $Owner/$Repo ..." -ForegroundColor Cyan
+function Install-MpvArchive([string]$Name, [string]$Url, [string]$Sha256, $Headers) {
+    $tmp7z = Join-Path $env:TEMP (([Guid]::NewGuid().ToString("N")) + "-" + $Name)
+    $extractDir = $null
+    try {
+        Write-Host ">>> Downloading $Name ..." -ForegroundColor Cyan
+        Invoke-WebRequest -UseBasicParsing -Headers $Headers -Uri $Url -OutFile $tmp7z
+        Assert-Sha256 $Name $tmp7z $Sha256
+
+        $sz = Find-7Zip
+        if (-not $sz) {
+            throw "7-Zip not found (bundled tools\7zr.exe is missing). Existing runtime was left unchanged."
+        }
+
+        $extractDir = Join-Path $env:TEMP ("mpv-extract-" + [Guid]::NewGuid().ToString("N").Substring(0,8))
+        New-Item -ItemType Directory -Path $extractDir -Force | Out-Null
+        Write-Host ">>> Extracting with 7-Zip ..." -ForegroundColor Cyan
+        & $sz x -y "-o$extractDir" $tmp7z | Out-Null
+        if ($LASTEXITCODE -ne 0) { throw "7-Zip extraction failed with exit code $LASTEXITCODE" }
+
+        $exe = Get-ChildItem -Path $extractDir -Recurse -Filter "mpv.exe" | Select-Object -First 1
+        if (-not $exe) {
+            throw "mpv.exe not found inside extracted archive. Existing runtime was left unchanged."
+        }
+
+        if (-not (Test-MpvExecutable $exe.FullName)) {
+            throw "Downloaded mpv.exe failed its version check. Existing runtime was left unchanged."
+        }
+
+        # Sibling DLLs first, executable last. A valid final mpv.exe is the ready marker.
+        $exeDir = Split-Path $exe.FullName -Parent
+        Get-ChildItem $exeDir -Filter "*.dll" -ErrorAction SilentlyContinue | ForEach-Object {
+            Install-FileAtomically $_.FullName (Join-Path $Dest $_.Name)
+        }
+        Install-FileAtomically $exe.FullName (Join-Path $Dest "mpv.exe")
+
+        Write-Host ""
+        Write-Host ">>> Done. Installed at: $Dest\mpv.exe" -ForegroundColor Green
+        if (-not (Test-MpvExecutable (Join-Path $Dest "mpv.exe"))) {
+            throw "Installed mpv.exe failed its version check."
+        }
+    }
+    finally {
+        Remove-Item -LiteralPath $tmp7z -Force -ErrorAction SilentlyContinue
+        if ($extractDir) {
+            Remove-Item -LiteralPath $extractDir -Recurse -Force -ErrorAction SilentlyContinue
+        }
+    }
+}
+
 $headers = @{ "User-Agent" = "DenoVideoPlayer-mpv-fetch" }
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
-$asset = Get-LatestReleaseAsset $Owner $Repo $Match $headers
-if (-not $asset) {
-    Write-Error "No matching asset (pattern: $Match). Grab mpv manually from https://mpv.io/installation/ and place mpv.exe under $Dest"
-    exit 1
-}
 
-$tmp7z = Join-Path $env:TEMP (([Guid]::NewGuid().ToString("N")) + "-" + $asset.name)
-$extractDir = $null
 try {
-Write-Host ">>> Downloading $($asset.name) ..." -ForegroundColor Cyan
-Invoke-WebRequest -Headers $headers -Uri $asset.browser_download_url -OutFile $tmp7z
-Assert-GitHubAssetDigest $asset $tmp7z
+    Write-Host ">>> Resolving latest mpv build for Deno Video Player ..." -ForegroundColor Cyan
+    $denoName = [Uri]::UnescapeDataString(([Uri]$DenoBuildUrl).Segments[-1])
+    Install-MpvArchive $denoName $DenoBuildUrl $DenoBuildSha256 $headers
+} catch {
+    if ($DenoBuildOnly) { throw }
+    Write-Warning "The Deno mpv build could not be installed ($($_.Exception.Message)); using the community build."
 
-$sz = Find-7Zip
-if (-not $sz) {
-    throw "7-Zip not found (bundled tools\7zr.exe is missing). Existing runtime was left unchanged."
-}
-
-$extractDir = Join-Path $env:TEMP ("mpv-extract-" + [Guid]::NewGuid().ToString("N").Substring(0,8))
-New-Item -ItemType Directory -Path $extractDir -Force | Out-Null
-Write-Host ">>> Extracting with 7-Zip ..." -ForegroundColor Cyan
-& $sz x -y "-o$extractDir" $tmp7z | Out-Null
-if ($LASTEXITCODE -ne 0) { throw "7-Zip extraction failed with exit code $LASTEXITCODE" }
-
-$exe = Get-ChildItem -Path $extractDir -Recurse -Filter "mpv.exe" | Select-Object -First 1
-if (-not $exe) {
-    throw "mpv.exe not found inside extracted archive. Existing runtime was left unchanged."
-}
-
-if (-not (Test-MpvExecutable $exe.FullName)) {
-    throw "Downloaded mpv.exe failed its version check. Existing runtime was left unchanged."
-}
-
-# Sibling DLLs first, executable last. A valid final mpv.exe is the ready marker.
-$exeDir = Split-Path $exe.FullName -Parent
-Get-ChildItem $exeDir -Filter "*.dll" -ErrorAction SilentlyContinue | ForEach-Object {
-    Install-FileAtomically $_.FullName (Join-Path $Dest $_.Name)
-}
-Install-FileAtomically $exe.FullName (Join-Path $Dest "mpv.exe")
-
-Write-Host ""
-Write-Host ">>> Done. Installed at: $Dest\mpv.exe" -ForegroundColor Green
-if (-not (Test-MpvExecutable (Join-Path $Dest "mpv.exe"))) {
-    throw "Installed mpv.exe failed its version check."
-}
-}
-finally {
-    Remove-Item -LiteralPath $tmp7z -Force -ErrorAction SilentlyContinue
-    if ($extractDir) {
-        Remove-Item -LiteralPath $extractDir -Recurse -Force -ErrorAction SilentlyContinue
+    Write-Host ">>> Resolving latest mpv release from $Owner/$Repo ..." -ForegroundColor Cyan
+    $asset = Get-LatestReleaseAsset $Owner $Repo $Match $headers
+    if (-not $asset) {
+        Write-Error "No matching asset (pattern: $Match). Grab mpv manually from https://mpv.io/installation/ and place mpv.exe under $Dest"
+        exit 1
     }
+    Install-MpvArchive $asset.name $asset.browser_download_url (Get-GitHubAssetSha256 $asset) $headers
 }

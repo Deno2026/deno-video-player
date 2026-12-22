@@ -41,4 +41,85 @@ public sealed class RuntimeDependencyServiceTests : IDisposable
         Assert.True(callerWasHeldFor < TimeSpan.FromSeconds(2), $"the caller was held for {callerWasHeldFor}");
         Assert.False(result.Success);
     }
+
+    // cmd.exe copies stand in for runtime executables; "/d /c exit 0" makes the version check succeed.
+    private const string PassingVersionCheck = "/d /c exit 0";
+
+    private (string Staging, string Runtime) StagedAndRuntimeDirs()
+    {
+        var staging = Path.Combine(_dir, "mpv-staged");
+        var runtime = Path.Combine(_dir, "mpv");
+        Directory.CreateDirectory(staging);
+        Directory.CreateDirectory(runtime);
+        return (staging, runtime);
+    }
+
+    [Fact]
+    public void StagedRuntimeReplacesTheInstalledOneAndIsRemoved()
+    {
+        var (staging, runtime) = StagedAndRuntimeDirs();
+        File.Copy(Path.Combine(Environment.SystemDirectory, "cmd.exe"), Path.Combine(staging, "mpv.exe"));
+        File.WriteAllText(Path.Combine(staging, "fonts.conf"), "new");
+        File.Copy(Path.Combine(Environment.SystemDirectory, "whoami.exe"), Path.Combine(runtime, "mpv.exe"));
+        var stagedBytes = File.ReadAllBytes(Path.Combine(staging, "mpv.exe"));
+
+        Assert.True(RuntimeDependencyService.ApplyStagedRuntime(staging, runtime, "mpv.exe", PassingVersionCheck));
+
+        Assert.Equal(stagedBytes, File.ReadAllBytes(Path.Combine(runtime, "mpv.exe")));
+        Assert.Equal("new", File.ReadAllText(Path.Combine(runtime, "fonts.conf")));
+        Assert.False(Directory.Exists(staging));
+    }
+
+    [Fact]
+    public void BrokenStagedRuntimeIsDiscardedAndTheInstalledOneKept()
+    {
+        var (staging, runtime) = StagedAndRuntimeDirs();
+        File.WriteAllText(Path.Combine(staging, "mpv.exe"), "not an executable");
+        File.Copy(Path.Combine(Environment.SystemDirectory, "whoami.exe"), Path.Combine(runtime, "mpv.exe"));
+        var installedBytes = File.ReadAllBytes(Path.Combine(runtime, "mpv.exe"));
+
+        Assert.False(RuntimeDependencyService.ApplyStagedRuntime(staging, runtime, "mpv.exe", PassingVersionCheck));
+
+        Assert.Equal(installedBytes, File.ReadAllBytes(Path.Combine(runtime, "mpv.exe")));
+        Assert.False(Directory.Exists(staging));
+    }
+
+    [Fact]
+    public void StagedRuntimeIsKeptForTheNextStartWhileTheInstalledOneIsInUse()
+    {
+        var (staging, runtime) = StagedAndRuntimeDirs();
+        File.Copy(Path.Combine(Environment.SystemDirectory, "cmd.exe"), Path.Combine(staging, "mpv.exe"));
+        File.Copy(Path.Combine(Environment.SystemDirectory, "whoami.exe"), Path.Combine(runtime, "mpv.exe"));
+
+        using (new FileStream(Path.Combine(runtime, "mpv.exe"), FileMode.Open, FileAccess.Read, FileShare.None))
+            Assert.False(RuntimeDependencyService.ApplyStagedRuntime(staging, runtime, "mpv.exe", PassingVersionCheck));
+
+        Assert.True(File.Exists(Path.Combine(staging, "mpv.exe")));
+        Assert.True(RuntimeDependencyService.ApplyStagedRuntime(staging, runtime, "mpv.exe", PassingVersionCheck));
+    }
+
+    [Fact]
+    public void NothingStagedLeavesTheRuntimeAlone()
+    {
+        var (staging, runtime) = StagedAndRuntimeDirs();
+        File.Copy(Path.Combine(Environment.SystemDirectory, "whoami.exe"), Path.Combine(runtime, "mpv.exe"));
+
+        Assert.False(RuntimeDependencyService.ApplyStagedRuntime(staging, runtime, "mpv.exe", PassingVersionCheck));
+        Assert.True(File.Exists(Path.Combine(runtime, "mpv.exe")));
+    }
+
+    [Fact]
+    public async Task ExtraFetcherArgumentsReachTheScript()
+    {
+        var script = Path.Combine(_dir, "fetch.ps1");
+        var seen = Path.Combine(_dir, "seen.txt");
+        File.WriteAllText(script,
+            $"param([string]$Dest, [switch]$DenoBuildOnly)\nSet-Content -LiteralPath '{seen}' -Value $DenoBuildOnly.IsPresent\nexit 0");
+
+        await RuntimeDependencyService.RunFetcherAsync(
+            "test", script, Path.Combine(_dir, "dest"), Path.Combine(_dir, "dest", "mpv.exe"), "--version",
+            TimeSpan.FromMinutes(1), TestContext.Current.CancellationToken, extraArguments: ["-DenoBuildOnly"]);
+
+        Assert.Equal("True", File.ReadAllText(seen).Trim());
+    }
 }

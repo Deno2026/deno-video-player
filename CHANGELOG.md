@@ -2,6 +2,51 @@
 
 Dates are KST (UTC+9).
 
+## [0.5.5] - 2026-12-22
+
+### Seeking and audio
+- Seeking no longer clicks or pops. The player now uses its own mpv build,
+  which fades the old audio out and the new audio in over 15 ms when you seek
+  or switch files, without delaying the seek. After updating, the new playback
+  engine downloads in the background and is used from the next start; until
+  then, or if the download fails, playback continues with the previous engine.
+- A seek-bar click or drag sends a single seek, and MP3 seeks start cleanly at
+  the new position instead of with a short burst of the wrong audio.
+- Mouse wheels and touchpads seek or change speed by whole notches instead of
+  firing a burst of steps on small scrolls.
+- When a track ends with nothing to play next, the player shows the ended
+  state; Play, the seek bar and the arrow keys start it again.
+- Trim preview loops no longer restart with an extra seek, and the time shown
+  while paused matches the seek bar after fast seeking.
+- The selected file starts playing before the rest of a large folder is listed.
+
+### Panels and window
+- Clicking an edge handle no longer clicks a row in the panel that opens over it.
+- Clicking the pinned playlist keeps Space and the arrow keys controlling
+  playback, and the highlight stays on the playing item.
+- Notifications appear on the player's monitor, the fullscreen window can no
+  longer be dragged, and a maximized window is no longer cut off at the edges.
+
+### Windows integration and updates
+- Fixed duplicate Deno Video Player entries in Windows Open with, and
+  `START_HERE.bat` no longer removes other apps from Default apps.
+- Uninstalling removes the player's file associations.
+- Update checks keep their schedule across launches and wait longer after a
+  failure; Later hides that version for 24 hours.
+- Installing an update closes the player normally, keeps your settings, and
+  reopens the file you were playing.
+
+### Reliability
+- A file opened while the player is closing opens in the next window instead
+  of being dropped.
+- A settings file that is briefly unreadable is no longer replaced with
+  defaults, and log lines are no longer lost or written out of order.
+- Trim export no longer runs an `ffmpeg.exe` that happens to be in the media
+  folder.
+- Playback engine and FFmpeg downloads no longer fail when the GitHub API rate
+  limit is reached, and a slow first start of the playback engine no longer
+  triggers a new download.
+
 ## [0.5.4] - 2026-09-07
 
 ### Fullscreen input reliability

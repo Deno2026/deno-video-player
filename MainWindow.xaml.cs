@@ -320,6 +320,7 @@ public partial class MainWindow : Window
         // FFmpeg는 trim/export 시에만 필요하다. 시작 경로에서는 mpv cache만 확인한다.
         var mpvAvailable = await Task.Run(() =>
         {
+            RuntimeDependencyService.ApplyStagedMpv();
             RuntimeDependencyService.PreserveExistingMpvCache();
             return _mpvProc.MpvAvailable;
         });
@@ -397,7 +398,35 @@ public partial class MainWindow : Window
             _vm.State = PlayerState.NoFile;
         }
 
+        StageMpvUpgradeIfNeeded();
         return true;
+    }
+
+    private bool _mpvUpgradeStarted;
+
+    // 탐색 페이드가 없는 mpv(이전 버전이 받아 둔 일반 빌드)를 쓰고 있으면, 재생은 그대로 두고 DENO 빌드를
+    // 뒤에서 받아 둔다. 실행 중인 mpv.exe는 바꿀 수 없으므로 다음 시작 때 ApplyStagedMpv가 옮긴다.
+    private void StageMpvUpgradeIfNeeded()
+    {
+        if (_mpvUpgradeStarted || _vm.MpvSeekFadeSupported) return;
+        _mpvUpgradeStarted = true;
+        _ = StageMpvUpgradeAsync();
+    }
+
+    private async Task StageMpvUpgradeAsync()
+    {
+        try
+        {
+            var result = await RuntimeDependencyService.StageMpvUpgradeAsync(_runtimePrepareCts.Token);
+            if (result.Success)
+                Services.AppLog.Info("mpv upgrade staged; it is used from the next start");
+            else
+                Services.AppLog.Warn($"mpv upgrade not staged: {result.Error}");
+        }
+        catch (Exception ex)
+        {
+            Services.AppLog.Warn($"mpv upgrade not staged: {ex.Message}");
+        }
     }
 
     private async Task StartMpvAndConnectAsync()

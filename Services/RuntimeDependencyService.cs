@@ -36,6 +36,56 @@ public static class RuntimeDependencyService
             outputLine).ConfigureAwait(false);
     }
 
+    /// <summary>
+    /// 지금 쓰는 mpv에 탐색 페이드가 없을 때 Deno mpv 빌드를 staging 폴더에 받아 둔다.
+    /// 다른 빌드로 대신 받으면 다음 실행에도 또 받게 되므로 Deno 빌드만 받는다.
+    /// </summary>
+    public static Task<EnsureResult> StageMpvUpgradeAsync(CancellationToken ct = default)
+        => RunFetcherAsync(
+            "mpv-upgrade",
+            Path.Combine(AppContext.BaseDirectory, "tools", "fetch-mpv.ps1"),
+            RuntimePaths.MpvStagingDirectory,
+            Path.Combine(RuntimePaths.MpvStagingDirectory, "mpv.exe"),
+            "--version",
+            TimeSpan.FromMinutes(8),
+            ct,
+            extraArguments: ["-DenoBuildOnly"]);
+
+    /// <summary>mpv를 시작하기 전에 호출한다. 받아 둔 mpv가 있으면 runtime으로 옮긴다.</summary>
+    public static bool ApplyStagedMpv()
+        => ApplyStagedRuntime(RuntimePaths.MpvStagingDirectory, RuntimePaths.MpvDirectory, "mpv.exe", "--version");
+
+    internal static bool ApplyStagedRuntime(
+        string stagingDir, string destinationDir, string exeName, string versionArgument)
+    {
+        var stagedExe = Path.Combine(stagingDir, exeName);
+        if (!File.Exists(stagedExe)) return false;
+
+        if (!RuntimeExecutableValidator.IsUsable(stagedExe, versionArgument))
+        {
+            AppLog.Warn($"Staged runtime is not usable and was discarded: {stagedExe}");
+            TryDeleteDirectory(stagingDir);
+            return false;
+        }
+
+        try
+        {
+            InstallRuntimeFiles(stagingDir, destinationDir, exeName);
+            var destinationExe = Path.Combine(destinationDir, exeName);
+            RuntimeExecutableValidator.Invalidate(destinationExe);
+            AppLog.Info($"Staged runtime applied: {stagingDir} -> {destinationDir}");
+        }
+        catch (Exception ex)
+        {
+            // 남은 mpv가 파일을 쥐고 있으면 실패한다. 받아 둔 빌드는 다음 시작 때 다시 옮긴다.
+            AppLog.Warn($"Staged runtime apply failed, kept for the next start: {ex.Message}");
+            return false;
+        }
+
+        TryDeleteDirectory(stagingDir);
+        return true;
+    }
+
     public static Task<EnsureResult> EnsureFfmpegAsync(CancellationToken ct = default)
         => EnsureFfmpegAsync(null, ct);
 
@@ -71,7 +121,8 @@ public static class RuntimeDependencyService
         string name, string scriptPath, string destinationDir,
         string expectedExecutable, string versionArgument,
         TimeSpan timeout, CancellationToken ct,
-        Action<string>? outputLine = null)
+        Action<string>? outputLine = null,
+        IReadOnlyList<string>? extraArguments = null)
     {
         if (!File.Exists(scriptPath))
             return LocalizedFailure("RuntimeScriptMissing", name, scriptPath);
@@ -94,6 +145,8 @@ public static class RuntimeDependencyService
         psi.ArgumentList.Add(scriptPath);
         psi.ArgumentList.Add("-Dest");
         psi.ArgumentList.Add(destinationDir);
+        foreach (var argument in extraArguments ?? [])
+            psi.ArgumentList.Add(argument);
         if (await Task.Run(() => RuntimeExecutableValidator.IsUsable(expectedExecutable, versionArgument))
                 .ConfigureAwait(false))
             psi.ArgumentList.Add("-SkipIfExists");
@@ -204,16 +257,7 @@ public static class RuntimeDependencyService
 
             try
             {
-                Directory.CreateDirectory(destinationDir);
-                var files = Directory.EnumerateFiles(sourceDir, "*", SearchOption.TopDirectoryOnly).ToList();
-                foreach (var file in files.Where(file =>
-                             !string.Equals(Path.GetFileName(file), exeName, StringComparison.OrdinalIgnoreCase)))
-                {
-                    var dest = Path.Combine(destinationDir, Path.GetFileName(file));
-                    AtomicCopy(file, dest);
-                }
-                // exe를 마지막에 교체한다. exe 존재가 runtime ready marker 역할을 하기 때문.
-                AtomicCopy(sourceExe, destinationExe);
+                InstallRuntimeFiles(sourceDir, destinationDir, exeName);
                 RuntimeExecutableValidator.Invalidate(destinationExe);
                 if (!RuntimeExecutableValidator.IsUsable(destinationExe, versionArgument))
                     throw new InvalidDataException($"Promoted {name} executable failed validation.");
@@ -226,6 +270,25 @@ public static class RuntimeDependencyService
                 AppLog.Warn($"Runtime cache promote failed: {name} {sourceDir} -> {destinationDir}: {ex.Message}");
             }
         }
+    }
+
+    private static void InstallRuntimeFiles(string sourceDir, string destinationDir, string exeName)
+    {
+        Directory.CreateDirectory(destinationDir);
+        var files = Directory.EnumerateFiles(sourceDir, "*", SearchOption.TopDirectoryOnly).ToList();
+        foreach (var file in files.Where(file =>
+                     !string.Equals(Path.GetFileName(file), exeName, StringComparison.OrdinalIgnoreCase)))
+        {
+            AtomicCopy(file, Path.Combine(destinationDir, Path.GetFileName(file)));
+        }
+        // exe를 마지막에 교체한다. exe 존재가 runtime ready marker 역할을 하기 때문.
+        AtomicCopy(Path.Combine(sourceDir, exeName), Path.Combine(destinationDir, exeName));
+    }
+
+    private static void TryDeleteDirectory(string directory)
+    {
+        try { if (Directory.Exists(directory)) Directory.Delete(directory, recursive: true); }
+        catch (Exception ex) { AppLog.Warn($"Could not remove {directory}: {ex.Message}"); }
     }
 
     private static void AtomicCopy(string source, string destination)

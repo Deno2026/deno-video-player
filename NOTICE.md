@@ -8,13 +8,17 @@ tools and libraries listed below keep their own licenses.
 This program uses **mpv** (https://mpv.io) as an external media playback
 backend. mpv is licensed under GPLv2+ / LGPLv2.1+.
 
-Deno Video Player does **not** redistribute mpv binaries or link mpv code into its
-own executable. mpv runs as a separate process and Deno Video Player communicates
-with it through a JSON IPC named pipe.
+Deno Video Player does not link mpv code into its own executable. mpv runs as a
+separate process and Deno Video Player communicates with it through a JSON IPC
+named pipe.
 
-The app can prepare mpv on first launch by downloading a Windows build into
-`runtime/mpv/`. The bundled `runtime/mpv/mpv.exe` location is reserved for this
-user-side downloaded build.
+The app downloads mpv into the per-user runtime directory on first launch. It
+uses the mpv build published with Deno Video Player releases: upstream mpv with
+the patch in `tools/mpv-patches/`, built as described in
+`tools/mpv-patches/README.md`, which lists the exact sources used. That build
+is distributed under the GPL together with mpv's license files. If it is
+unavailable, the app downloads the community build from
+[zhongfly/mpv-winbuild](https://github.com/zhongfly/mpv-winbuild) instead.
 
 ## FFmpeg
 

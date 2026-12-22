@@ -15,6 +15,9 @@ public static class RuntimePaths
 
     public static string MpvExe => Path.Combine(MpvDirectory, "mpv.exe");
 
+    // 실행 중인 mpv.exe는 바꿀 수 없어서, 새 빌드는 여기 받아 두었다가 다음 시작 때 옮긴다.
+    public static string MpvStagingDirectory => Path.Combine(RuntimeRoot, "mpv-staged");
+
     public static string FfmpegDirectory => Path.Combine(RuntimeRoot, "ffmpeg");
 
     public static string FfmpegExe => Path.Combine(FfmpegDirectory, "ffmpeg.exe");

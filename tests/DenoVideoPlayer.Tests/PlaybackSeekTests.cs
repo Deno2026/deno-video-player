@@ -40,6 +40,7 @@ public sealed class PlaybackSeekTests
     public Task PlayerAsksMpvToFadeAudioAcrossSeeks() => WithPlayer((vm, mpv, files) =>
     {
         Assert.Contains(("audio-seek-fade", "0.015"), mpv.SetProperties);
+        Assert.True(vm.MpvSeekFadeSupported);
         return Task.CompletedTask;
     });
 
@@ -55,6 +56,7 @@ public sealed class PlaybackSeekTests
 
         Assert.Equal(PlayerState.Playing, vm.State);
         Assert.Equal(new[] { new SeekCall(30, "absolute") }, mpv.Seeks);
+        Assert.False(vm.MpvSeekFadeSupported);
     }, mpv => mpv.RejectedProperties.Add("audio-seek-fade"));
 
     [Fact]
