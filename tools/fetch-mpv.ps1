@@ -34,6 +34,9 @@ param(
 
 $ErrorActionPreference = "Stop"
 
+# The app reads redirected output as UTF-8; Windows PowerShell writes the system code page by default.
+if ([Console]::IsOutputRedirected) { [Console]::OutputEncoding = New-Object System.Text.UTF8Encoding $false }
+
 # $PSScriptRoot is empty when this file is dot-sourced before -File runs.
 # Resolve it ourselves so default Dest works in every shell.
 if ([string]::IsNullOrWhiteSpace($PSScriptRoot)) {

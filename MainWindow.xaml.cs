@@ -236,6 +236,7 @@ public partial class MainWindow : Window
                     ApplyChromeVisibilityForCurrentState();
                     break;
                 case nameof(MainViewModel.IsAudioPlayback):
+                case nameof(MainViewModel.IsPaused):
                 case nameof(MainViewModel.IsLoading):
                     SyncAmbientVisualAnimations();
                     break;
@@ -1580,7 +1581,7 @@ public partial class MainWindow : Window
     private void SyncAmbientVisualAnimations()
     {
         var canAnimate = !_closing && IsVisible && IsActive && WindowState != WindowState.Minimized;
-        SetAudioAnimation(canAnimate && _vm.IsAudioPlayback);
+        SetAudioAnimation(canAnimate && _vm.IsAudioPlayback && !_vm.IsPaused);
         SetLoadingAnimation(canAnimate && _vm.IsLoading);
     }
 
@@ -1594,10 +1595,16 @@ public partial class MainWindow : Window
     {
         if (!shouldRun)
         {
-            if (!_audioAnimationRunning && !AudioBounce.HasAnimatedProperties) return;
+            if (!_audioAnimationRunning) return;
             _audioAnimationRunning = false;
-            AudioBounce.BeginAnimation(TranslateTransform.YProperty, null);
-            AudioBounce.Y = 0;
+            AudioBounce.BeginAnimation(TranslateTransform.YProperty,
+                new DoubleAnimation
+                {
+                    To = 0,
+                    Duration = TimeSpan.FromMilliseconds(150),
+                    FillBehavior = FillBehavior.Stop
+                },
+                HandoffBehavior.SnapshotAndReplace);
             return;
         }
         if (_audioAnimationRunning) return;

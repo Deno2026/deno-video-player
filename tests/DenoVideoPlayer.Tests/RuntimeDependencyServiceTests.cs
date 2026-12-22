@@ -183,6 +183,22 @@ public sealed class RuntimeDependencyServiceTests : IDisposable
     }
 
     [Fact]
+    public async Task FetcherErrorsKeepNonAsciiText()
+    {
+        var script = Path.Combine(AppContext.BaseDirectory, "tools", "fetch-mpv.ps1");
+        var missing = new Uri(Path.Combine(_dir, "없는파일-é-日本.7z")).AbsoluteUri;
+
+        var result = await RuntimeDependencyService.RunFetcherAsync(
+            "test", script, Path.Combine(_dir, "dest"), Path.Combine(_dir, "dest", "mpv.exe"), "--version",
+            TimeSpan.FromMinutes(1), TestContext.Current.CancellationToken,
+            extraArguments: ["-DenoBuildOnly", "-DenoBuildUrl", missing]);
+
+        Assert.False(result.Success);
+        // Windows PowerShell wraps error text at the console width, which can fall inside the file name.
+        Assert.Contains("없는파일-é-日本.7z", string.Concat(result.Error!.Where(c => !char.IsWhiteSpace(c))));
+    }
+
+    [Fact]
     public async Task FetcherCanCheckDownloadsWhenTheAppWasStartedFromPowerShell7()
     {
         // Stands in for the PowerShell 7 copy of the module, which Windows PowerShell cannot load.

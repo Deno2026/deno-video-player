@@ -378,7 +378,7 @@
                                 </TextBlock>
                             </Grid>
                         </Viewbox>
-                        <TextBlock Text="{DynamicResource AudioPlaying}"
+                        <TextBlock Text="{Binding AudioStatus}"
                                    Style="{StaticResource TextMono}"
                                    Foreground="{StaticResource BrushFgMuted}"
                                    HorizontalAlignment="Center"

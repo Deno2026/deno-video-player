@@ -435,6 +435,10 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
         CurrentMedia?.Kind == MediaKind.Audio &&
         State is PlayerState.Playing or PlayerState.Paused or PlayerState.Ready or PlayerState.Loading;
 
+    public string AudioStatus => L(
+        !IsPaused ? "AudioPlaying" :
+        IsAtEnd ? "AudioEnded" : "AudioPaused");
+
     /// <summary>mpv child hwnd를 보여야 할 조건 — 비디오/이미지일 때만. 오디오는 Hidden.</summary>
     public bool IsVideoSurfaceVisible =>
         CurrentMedia?.Kind is MediaKind.Video or MediaKind.Image &&
@@ -492,6 +496,7 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
         set
         {
             if (!Set(ref _isPaused, value)) return;
+            Raise(nameof(AudioStatus));
             if (State is PlayerState.Playing or PlayerState.Paused or PlayerState.Ready)
                 State = value ? PlayerState.Paused : PlayerState.Playing;
         }
@@ -1788,7 +1793,7 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
     public bool IsAtEnd
     {
         get => _isAtEnd;
-        set => Set(ref _isAtEnd, value);
+        set { if (Set(ref _isAtEnd, value)) Raise(nameof(AudioStatus)); }
     }
 
     private int _seekRevision;
@@ -2442,6 +2447,7 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
             Raise(nameof(RepeatTooltip));
             Raise(nameof(ShuffleTooltip));
             Raise(nameof(PlaylistSortDisplay));
+            Raise(nameof(AudioStatus));
             Raise(nameof(LoadingTitle));
             Raise(nameof(LoadingHint));
             Raise(nameof(FailureTitle));

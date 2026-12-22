@@ -13,6 +13,7 @@ using DenoVideoPlayer.ViewModels;
 
 namespace DenoVideoPlayer.Tests;
 
+[Collection("App language")]
 public sealed class PlaybackSeekTests
 {
     private const BindingFlags Private = BindingFlags.Instance | BindingFlags.NonPublic;
@@ -255,6 +256,33 @@ public sealed class PlaybackSeekTests
             Assert.Empty(mpv.Seeks);
             Assert.Equal(0, mpv.SeeksWhileIdle);
         });
+
+    [Fact]
+    public Task AudioStatusFollowsPauseAndTheEndOfTheTrack() => WithPlayer(async (vm, mpv, files) =>
+    {
+        await OpenAndLoad(vm, mpv, files[2]);
+        Assert.Equal("오디오 재생 중", vm.AudioStatus);
+        var shown = vm.AudioStatus;
+        vm.PropertyChanged += (_, e) => { if (e.PropertyName == nameof(vm.AudioStatus)) shown = vm.AudioStatus; };
+
+        await mpv.EmitAsync("""{"event":"property-change","id":1,"name":"pause","data":true}""");
+        await Until(() => vm.IsPaused);
+        Assert.Equal("일시정지됨", shown);
+
+        await mpv.EmitAsync("""{"event":"property-change","id":1,"name":"pause","data":false}""");
+        await Until(() => !vm.IsPaused);
+        Assert.Equal("오디오 재생 중", shown);
+
+        await mpv.EndOfFileAsync();
+        await Until(() => vm.IsPaused);
+        Assert.Equal("재생이 끝났습니다", shown);
+
+        vm.PlayPauseCommand.Execute(null);
+        await Until(() => mpv.Loads.Count == 2);
+        await mpv.LoadedAsync(files[2]);
+        await Until(() => vm.State == PlayerState.Playing);
+        Assert.Equal("오디오 재생 중", shown);
+    });
 
     [Theory]
     [InlineData(1)]

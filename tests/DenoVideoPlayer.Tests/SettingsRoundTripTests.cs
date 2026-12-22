@@ -6,6 +6,7 @@ using DenoVideoPlayer.ViewModels;
 
 namespace DenoVideoPlayer.Tests;
 
+[Collection("App language")]
 public class SettingsRoundTripTests
 {
     private static readonly JsonSerializerOptions Opts = new()

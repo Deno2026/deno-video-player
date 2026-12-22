@@ -30,6 +30,9 @@ param(
 
 $ErrorActionPreference = "Stop"
 
+# The app reads redirected output as UTF-8; Windows PowerShell writes the system code page by default.
+if ([Console]::IsOutputRedirected) { [Console]::OutputEncoding = New-Object System.Text.UTF8Encoding $false }
+
 if ([string]::IsNullOrWhiteSpace($PSScriptRoot)) {
     $scriptRoot = Split-Path -Parent $MyInvocation.MyCommand.Path
 } else {
