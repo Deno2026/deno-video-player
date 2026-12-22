@@ -2,6 +2,12 @@
 
 Dates are KST (UTC+9).
 
+## [0.5.6] - 2026-12-23
+
+### Playback engine downloads
+- Downloading mpv or FFmpeg no longer fails its SHA-256 check when the player
+  was started from PowerShell 7.
+
 ## [0.5.5] - 2026-12-22
 
 ### Seeking and audio
