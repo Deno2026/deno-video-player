@@ -32,8 +32,9 @@ distributed under the GPL.
 
 - `packages/`: every package compiled into `mpv.exe`, exactly as it was built
   (git sources at the commits in `PACKAGES.txt` with the listed local patches
-  applied, release archives as downloaded). The compiler toolchain (GCC, LLVM)
-  is not included.
+  applied, release archives as downloaded). Rust packages (`subrandr`,
+  `fontconfig`) include the locked crate sources in `vendor/`. The compiler
+  toolchain (GCC, LLVM, Rust) is not included.
 - `mpv-winbuild-cmake/`: the build scripts as configured for this build,
   including every per-package patch and build step.
 - `mpv-winbuild/`: zhongfly's `build.sh` and patches.

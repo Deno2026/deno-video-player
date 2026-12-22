@@ -126,6 +126,38 @@ public sealed class RuntimeDependencyServiceTests : IDisposable
     }
 
     [Fact]
+    public void StartupRemovesWhatAnInterruptedDownloadLeftBehind()
+    {
+        var (staging, runtime) = StagedAndRuntimeDirs();
+        Directory.CreateDirectory(Path.Combine(staging, ".fetch-work"));
+        File.WriteAllText(Path.Combine(staging, ".fetch-work", "partial.7z"), "partial");
+        Directory.CreateDirectory(Path.Combine(runtime, ".fetch-work", "extract-1"));
+        File.Copy(Path.Combine(Environment.SystemDirectory, "whoami.exe"), Path.Combine(runtime, "mpv.exe"));
+
+        Assert.False(RuntimeDependencyService.ApplyStagedMpv(staging, runtime));
+
+        Assert.False(Directory.Exists(staging));
+        Assert.False(Directory.Exists(Path.Combine(runtime, ".fetch-work")));
+        Assert.True(File.Exists(Path.Combine(runtime, "mpv.exe")));
+    }
+
+    [Fact]
+    public async Task AnAlreadyDownloadedStagedMpvIsNotDownloadedAgain()
+    {
+        var staging = Path.Combine(_dir, "mpv-staged");
+        Directory.CreateDirectory(staging);
+        File.Copy(Path.Combine(Environment.SystemDirectory, "cmd.exe"), Path.Combine(staging, "mpv.exe"));
+        var script = Path.Combine(_dir, "fetch.ps1");
+        var ran = Path.Combine(_dir, "ran.txt");
+        File.WriteAllText(script, $"Set-Content -LiteralPath '{ran}' -Value ran\nexit 0");
+
+        var result = await RuntimeDependencyService.StageMpvUpgradeAsync(script, staging, TestContext.Current.CancellationToken);
+
+        Assert.True(result.Success);
+        Assert.False(File.Exists(ran));
+    }
+
+    [Fact]
     public void NothingStagedLeavesTheRuntimeAlone()
     {
         var (staging, runtime) = StagedAndRuntimeDirs();

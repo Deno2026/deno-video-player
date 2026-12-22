@@ -5,9 +5,9 @@ Dates are KST (UTC+9).
 ## [0.5.5] - 2026-12-22
 
 ### Seeking and audio
-- Seeking no longer clicks or pops. The player now uses its own mpv build,
-  which fades the old audio out and the new audio in over 15 ms when you seek
-  or switch files, without delaying the seek. After updating, the new playback
+- Seeking no longer clicks or pops with the standard Windows audio output. The
+  player now uses its own mpv build, which fades the old audio out and the new
+  audio in over 15 ms when you seek or switch files, without delaying the seek. After updating, the new playback
   engine downloads in the background and is used from the next start; until
   then, or if the download fails, playback continues with the previous engine.
 - A seek-bar click sends a single seek, dragging on audio seeks once on

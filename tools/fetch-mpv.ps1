@@ -27,7 +27,7 @@ param(
     [string]$Dest  = "",
     [string]$Match = "mpv-x86_64-(?!.*v3-).*\.7z$",
     [string]$DenoBuildUrl = "https://github.com/Deno2026/deno-video-player/releases/download/v0.5.5/mpv-deno-x86_64-v0.42.0-298-g98a00b207.7z",
-    [string]$DenoBuildSha256 = "c74a4974a5fd19a2de7e4e5c86028816b2a32ae50fde1d7e141e5483fbc615e8",
+    [string]$DenoBuildSha256 = "4f3879d26eb679a6cf9836192fc280a3cfe75ff0345770cd5c9daab62c0b3000",
     [switch]$DenoBuildOnly,  # fail instead of falling back to the community build
     [switch]$SkipIfExists  # skip download if mpv.exe already exists in Dest
 )
@@ -178,6 +178,11 @@ function Get-LatestReleaseAsset([string]$Owner, [string]$Repo, [string]$Match, $
 # Invoke-WebRequest in Windows PowerShell 5.1 can wait forever on a stalled body,
 # which would use up the app's whole wait before the fallback could run.
 function Save-Url([string]$Url, [string]$Path, [int]$TimeoutSec) {
+    $uri = [Uri]$Url
+    if ($uri.IsFile) {
+        Copy-Item -LiteralPath $uri.LocalPath -Destination $Path
+        return
+    }
     Add-Type -AssemblyName System.Net.Http
     $client = New-Object System.Net.Http.HttpClient
     try {

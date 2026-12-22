@@ -42,19 +42,45 @@ public static class RuntimeDependencyService
     /// 다른 빌드로 대신 받으면 다음 실행에도 또 받게 되므로 Deno 빌드만 받는다.
     /// </summary>
     public static Task<EnsureResult> StageMpvUpgradeAsync(CancellationToken ct = default)
-        => RunFetcherAsync(
-            "mpv-upgrade",
+        => StageMpvUpgradeAsync(
             Path.Combine(AppContext.BaseDirectory, "tools", "fetch-mpv.ps1"),
             RuntimePaths.MpvStagingDirectory,
-            Path.Combine(RuntimePaths.MpvStagingDirectory, "mpv.exe"),
+            ct);
+
+    internal static Task<EnsureResult> StageMpvUpgradeAsync(string scriptPath, string stagingDir, CancellationToken ct)
+    {
+        var stagedExe = Path.Combine(stagingDir, "mpv.exe");
+        // fetch 스크립트는 SHA-256과 version 확인을 마친 뒤에만 mpv.exe를 둔다. 이미 있으면 다음 시작 때 옮길 것이다.
+        if (RuntimeExecutableValidator.HasPlausiblePortableExecutableHeader(stagedExe))
+            return Task.FromResult(new EnsureResult(true));
+        return RunFetcherAsync(
+            "mpv-upgrade",
+            scriptPath,
+            stagingDir,
+            stagedExe,
             "--version",
             TimeSpan.FromMinutes(15),
             ct,
             extraArguments: ["-DenoBuildOnly"]);
+    }
 
-    /// <summary>mpv를 시작하기 전에 호출한다. 받아 둔 mpv가 있으면 runtime으로 옮긴다.</summary>
+    /// <summary>
+    /// mpv를 시작하기 전에, 받는 중인 staging이 없을 때 호출한다. 받아 둔 mpv가 있으면 runtime으로 옮기고,
+    /// 앱이 닫히며 중간에 끊긴 받기의 작업 파일을 지운다.
+    /// </summary>
     public static bool ApplyStagedMpv()
-        => ApplyStagedRuntime(RuntimePaths.MpvStagingDirectory, RuntimePaths.MpvDirectory, "mpv.exe", "--version");
+        => ApplyStagedMpv(RuntimePaths.MpvStagingDirectory, RuntimePaths.MpvDirectory);
+
+    internal static bool ApplyStagedMpv(string stagingDir, string mpvDir)
+    {
+        TryDeleteDirectory(Path.Combine(mpvDir, ".fetch-work"));
+        if (!File.Exists(Path.Combine(stagingDir, "mpv.exe")))
+        {
+            TryDeleteDirectory(stagingDir);
+            return false;
+        }
+        return ApplyStagedRuntime(stagingDir, mpvDir, "mpv.exe", "--version");
+    }
 
     internal static bool ApplyStagedRuntime(
         string stagingDir, string destinationDir, string exeName, string versionArgument,
