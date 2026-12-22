@@ -793,9 +793,14 @@ public sealed class PlaybackSeekTests
     {
         var empty = Directory.CreateDirectory(Path.Combine(Path.GetDirectoryName(files[2])!, "empty")).FullName;
         vm.OpenPath(files[2]);
+        await Until(() => mpv.Loads.Count == 1 && Get(vm, "_pendingPlaylistMedia") is null);
         Set(vm, "_activeMpvPath", files[2]);
+        // 목록 읽기가 아직 끝나지 않은 상태. 실제 읽기는 언제 끝날지 정해져 있지 않다.
+        Set(vm, "_pendingPlaylistMedia", vm.CurrentMedia!);
+        Set(vm, "_pendingPlaylistRevision", Get(vm, "_openRequestRevision")!);
         mpv.MarkIdle();
         Invoke(vm, "OnEndFile", "eof");
+        Assert.False(vm.IsPaused);
         Assert.Equal("재생이 끝났습니다", vm.AudioStatus);
         Assert.True(vm.ShowsPlayIcon);
 
@@ -805,6 +810,8 @@ public sealed class PlaybackSeekTests
 
         Assert.Equal("재생이 끝났습니다", vm.AudioStatus);
         Assert.True(vm.IsPaused);
+        vm.Volume = 33; // 뒤이어 보낸 명령이 도착했으면 그 전에 보낸 것도 모두 도착했다.
+        await Until(() => mpv.SetProperties.Contains(("volume", "33")));
         Assert.Single(mpv.Loads);
     });
 

@@ -36,8 +36,12 @@ public sealed class PlayerWindowTests(WindowHost host)
     [Fact]
     public Task WithNothingOpenTheSeekBarIsEmptyAndThePlayButtonOffersPlay() => host.RunPlayer(new(), (window, vm, _) =>
     {
+        var play = WindowHost.Descendants<Button>(window).Single(button => ReferenceEquals(button.Command, vm.PlayPauseCommand));
+        Assert.Equal("\uE768", play.Content); // Segoe Fluent Icons의 Play
         Assert.True(ThumbCentre(window.SeekBar) < window.SeekBar.ActualWidth / 2);
-        Assert.True(vm.ShowsPlayIcon);
+
+        vm.TimePos = 30; // 길이를 알려 주지 않는 파일
+        Assert.True(ThumbCentre(window.SeekBar) < window.SeekBar.ActualWidth / 2);
         return Task.CompletedTask;
     });
 

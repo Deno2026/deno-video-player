@@ -183,6 +183,29 @@ public sealed class RuntimeDependencyServiceTests : IDisposable
     }
 
     [Fact]
+    public async Task CancellingADownloadRemovesWhatItHadFetched()
+    {
+        var script = Path.Combine(_dir, "fetch.ps1");
+        var dest = Path.Combine(_dir, "dest");
+        File.WriteAllText(script, """
+            param([string]$Dest)
+            New-Item -ItemType Directory -Path "$Dest\.fetch-work" -Force | Out-Null
+            Set-Content -LiteralPath "$Dest\.fetch-work\partial.zip" -Value partial
+            [Console]::Out.WriteLine('downloading')
+            [Threading.Thread]::Sleep([Threading.Timeout]::Infinite)
+            """);
+        using var cancel = new CancellationTokenSource();
+
+        var result = await RuntimeDependencyService.RunFetcherAsync(
+            "test", script, dest, Path.Combine(dest, "ffmpeg.exe"), "-version", TimeSpan.FromMinutes(1),
+            cancel.Token, outputLine: line => { if (line == "downloading") cancel.Cancel(); });
+
+        Assert.False(result.Success);
+        Assert.True(Directory.Exists(dest));
+        Assert.False(Directory.Exists(Path.Combine(dest, ".fetch-work")));
+    }
+
+    [Fact]
     public async Task FetcherErrorsKeepNonAsciiText()
     {
         var script = Path.Combine(AppContext.BaseDirectory, "tools", "fetch-mpv.ps1");

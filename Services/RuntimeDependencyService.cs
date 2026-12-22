@@ -241,6 +241,8 @@ public static class RuntimeDependencyService
         catch (OperationCanceledException)
         {
             TryKill(proc);
+            // 강제로 끝낸 스크립트는 받던 압축 파일을 스스로 지우지 못한다.
+            TryDeleteDirectory(Path.Combine(destinationDir, ".fetch-work"));
             if (ct.IsCancellationRequested)
             {
                 AppLog.Info($"Runtime prepare canceled: {name}");

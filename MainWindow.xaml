@@ -600,7 +600,7 @@
                                 Style="{StaticResource SeekSlider}"
                                 Minimum="0"
                                 Maximum="{Binding SeekMaximum}"
-                                Value="{Binding TimePos, Mode=OneWay}"
+                                Value="{Binding SeekPosition, Mode=OneWay}"
                                 IsEnabled="{Binding HasMedia}"
                                 PreviewMouseLeftButtonDown="OnSeekDown"
                                 PreviewMouseMove="OnSeekMove"

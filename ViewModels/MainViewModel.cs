@@ -502,7 +502,12 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
     public double TimePos
     {
         get => _timePos;
-        set { if (Set(ref _timePos, value)) Raise(nameof(TimePosDisplay)); }
+        set
+        {
+            if (!Set(ref _timePos, value)) return;
+            Raise(nameof(TimePosDisplay));
+            Raise(nameof(SeekPosition));
+        }
     }
     public string TimePosDisplay => TimeFormat.Seconds(_timePos);
 
@@ -515,10 +520,12 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
             if (!Set(ref _duration, value)) return;
             Raise(nameof(DurationDisplay));
             Raise(nameof(SeekMaximum));
+            Raise(nameof(SeekPosition));
         }
     }
     /// <summary>WPF Slider는 최댓값이 0이면 막대를 꽉 채워 그린다. 길이를 모를 때는 빈 막대로 둔다.</summary>
     public double SeekMaximum => _duration > 0 ? _duration : 1;
+    public double SeekPosition => _duration > 0 ? _timePos : 0;
     public string DurationDisplay => TimeFormat.Seconds(_duration);
 
     private bool _isPaused;

@@ -46,7 +46,8 @@ Dates are KST (UTC+9).
   leftovers of interrupted FFmpeg downloads, and retries a timed-out update
   check after an hour.
 - Download errors are readable on Korean and other non-English Windows.
-- The update prompt acts on the version it shows.
+- In the installed version, the update prompt installs or postpones the version
+  it shows, even if a newer one appears while it is open.
 - The packaged guides include their images.
 
 ## [0.5.6] - 2026-12-23
