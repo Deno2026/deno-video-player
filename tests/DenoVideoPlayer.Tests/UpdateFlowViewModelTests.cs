@@ -6,6 +6,7 @@ using System.Windows.Threading;
 using DenoVideoPlayer.Models;
 using DenoVideoPlayer.Services;
 using DenoVideoPlayer.ViewModels;
+using Velopack;
 
 namespace DenoVideoPlayer.Tests;
 
@@ -55,6 +56,53 @@ public sealed class UpdateFlowViewModelTests
         first.SetPendingUpdate("0.9.0", null);
         Assert.Equal(4, prompts.Count);
         return Task.CompletedTask;
+    });
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public Task TheAnswerAppliesToTheVersionShownAndTheNewerOneIsStillOffered(bool accept) => OnDispatcher(async folder =>
+    {
+        var statePath = Path.Combine(folder, "update-state.json");
+        using var vm = new MainViewModel(new MpvProcessService(), new AppSettings { RecentFiles = [], WindowMaximized = false })
+        {
+            UpdateState = new UpdateCheckState(statePath, () => Start)
+        };
+        var prompts = new List<UpdatePromptRequest>();
+        vm.UpdatePromptRequested += prompts.Add;
+        var shownInfo = new UpdateInfo(new VelopackAsset(), false, default!, []);
+        var newerInfo = new UpdateInfo(new VelopackAsset(), false, default!, []);
+        UpdateInfo? applied = null;
+        vm.UpdateApplier = (info, _) =>
+        {
+            applied = info;
+            return Task.FromResult(UpdateApplyResult.Failed);
+        };
+
+        vm.SetPendingUpdate("0.9.0", shownInfo);
+        var shown = Assert.Single(prompts);
+        vm.SetPendingUpdate("0.9.1", newerInfo); // 안내창이 떠 있는 동안이라 창은 이 안내를 띄우지 못한다.
+        prompts.Clear();
+
+        if (accept)
+        {
+            await vm.ApplyPendingUpdateAsync(shown);
+            Assert.Same(shownInfo, applied);
+        }
+        else
+        {
+            vm.DismissPendingUpdate(shown);
+        }
+
+        await Until(() => prompts.Count == 1);
+        Assert.Equal("0.9.1", prompts[0].NewVersion);
+        Assert.True(vm.IsUpdateAvailable);
+        var state = new UpdateCheckState(statePath, () => Start);
+        Assert.False(state.IsDismissed("0.9.1"));
+        Assert.Equal(!accept, state.IsDismissed("0.9.0"));
+
+        await vm.ApplyPendingUpdateAsync(prompts[0]);
+        Assert.Same(newerInfo, applied);
     });
 
     [Fact]

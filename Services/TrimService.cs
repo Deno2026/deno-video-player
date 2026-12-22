@@ -119,10 +119,16 @@ public static class TrimService
     /// outputPath 미지정 시 원본 폴더에 `<name>_clip_<start>-<end>.<ext>` 자동 생성.
     /// 동일 이름 존재하면 `_2`, `_3` suffix.
     /// </summary>
-    public static async Task<TrimResult> TrimAsync(
+    public static Task<TrimResult> TrimAsync(
         string inputPath, double startSec, double endSec, string? outputPath = null,
         TrimOutputMode outputMode = TrimOutputMode.Clip,
         CancellationToken ct = default)
+        => TrimAsync(FindFfmpeg, inputPath, startSec, endSec, outputPath, outputMode, ct);
+
+    internal static async Task<TrimResult> TrimAsync(
+        Func<string?> findFfmpeg,
+        string inputPath, double startSec, double endSec, string? outputPath,
+        TrimOutputMode outputMode, CancellationToken ct)
     {
         if (!File.Exists(inputPath))
             return new TrimResult(false, null,
@@ -133,7 +139,7 @@ public static class TrimService
             return new TrimResult(false, null,
                 LocalizationService.T("TrimUnsupportedOutputMode"));
 
-        var ffmpeg = await Task.Run(FindFfmpeg).ConfigureAwait(false);
+        var ffmpeg = await Task.Run(findFfmpeg).ConfigureAwait(false);
         if (ffmpeg is null)
             return new TrimResult(false, null,
                 LocalizationService.T("FfmpegExecutableMissing"));
@@ -219,6 +225,8 @@ public static class TrimService
                 return new TrimResult(false, null,
                     LocalizationService.T("TrimOutputNotCreated"));
 
+            // ffmpeg가 끝난 직후에 들어온 취소도 대상 파일을 바꾸지 않는다.
+            ct.ThrowIfCancellationRequested();
             CommitOutput(tempOutput, fullOutput);
             AppLog.Info($"Trim ok: {fullOutput} ({new FileInfo(fullOutput).Length:N0} bytes)");
             return new TrimResult(true, fullOutput, null);

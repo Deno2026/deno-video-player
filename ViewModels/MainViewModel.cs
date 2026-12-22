@@ -10,7 +10,11 @@ using DenoVideoPlayer.Services;
 
 namespace DenoVideoPlayer.ViewModels;
 
-public sealed record UpdatePromptRequest(string NewVersion, bool ReadyToApply, bool Portable);
+public sealed record UpdatePromptRequest(string NewVersion, bool ReadyToApply, bool Portable)
+{
+    // 안내창에 띄운 그 버전의 정보. 수락하면 그 사이 더 새 버전이 확인됐어도 이것을 받는다.
+    internal Velopack.UpdateInfo? Info { get; init; }
+}
 
 public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
 {
@@ -67,8 +71,8 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
         }
 
         PlayPauseCommand = new RelayCommand(TogglePlayPause);
-        NextCommand      = new RelayCommand(Next, () => HasNext);
-        PrevCommand      = new RelayCommand(Prev, () => HasPrev);
+        NextCommand      = new RelayCommand(Next, () => !IsTrimMode && HasNext);
+        PrevCommand      = new RelayCommand(Prev, () => !IsTrimMode && HasPrev);
         OpenCommand      = new RelayCommand(OpenDialog);
         OpenFolderCommand = new RelayCommand(OpenFolderDialog);
         MuteCommand      = new RelayCommand(() => IsMuted = !IsMuted);
@@ -152,8 +156,10 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
         {
             if (CurrentMedia is null || CurrentMedia.Kind == MediaKind.Image)
             { Toast?.Invoke(L("ImageCannotTrim")); return; }
-            TrimOutSec = TimePos;
-            Toast?.Invoke($"OUT {Helpers.TimeFormat.Seconds(TimePos)}");
+            // OUT을 잡으면 미리듣기가 IN으로 돌아가 TimePos가 바뀐다.
+            var outSec = TimePos;
+            TrimOutSec = outSec;
+            Toast?.Invoke($"OUT {Helpers.TimeFormat.Seconds(outSec)}");
         });
         ClearTrimCommand = new RelayCommand(() =>
         {
@@ -161,24 +167,12 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
             _ = _ipc.ClearAbLoop();
             Toast?.Invoke(L("TrimPointsCleared"));
         });
-        ExecuteTrimCommand = new RelayCommand(async _ =>
-        {
-            var saved = await ExecuteTrimAsync(TrimOutputMode.Clip);
-            if (saved)
-                ExitTrimModeAfterSave();
-        }, _ => CanExecuteTrim());
-        ExtractAudioOnlyCommand = new RelayCommand(async _ =>
-        {
-            var saved = await ExecuteTrimAsync(TrimOutputMode.AudioOnly);
-            if (saved)
-                ExitTrimModeAfterSave();
-        }, _ => CanExecuteTrimOutput(TrimOutputMode.AudioOnly));
-        ExtractVideoOnlyCommand = new RelayCommand(async _ =>
-        {
-            var saved = await ExecuteTrimAsync(TrimOutputMode.VideoOnly);
-            if (saved)
-                ExitTrimModeAfterSave();
-        }, _ => CanExecuteTrimOutput(TrimOutputMode.VideoOnly));
+        ExecuteTrimCommand = new RelayCommand(async _ => await ExecuteTrimAsync(TrimOutputMode.Clip),
+            _ => CanExecuteTrim());
+        ExtractAudioOnlyCommand = new RelayCommand(async _ => await ExecuteTrimAsync(TrimOutputMode.AudioOnly),
+            _ => CanExecuteTrimOutput(TrimOutputMode.AudioOnly));
+        ExtractVideoOnlyCommand = new RelayCommand(async _ => await ExecuteTrimAsync(TrimOutputMode.VideoOnly),
+            _ => CanExecuteTrimOutput(TrimOutputMode.VideoOnly));
 
         // 가위 버튼 = 편집 모드 토글. !IsTrimMode면 진입 (IN=0, OUT=Duration 기본),
         // IsTrimMode && HasTrimRange면 실행 후 exit, IsTrimMode && !HasTrimRange면 cancel.
@@ -211,6 +205,8 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
         CancelTrimModeCommand = new RelayCommand(() =>
         {
             if (!IsTrimMode) return;
+            // 편집을 직접 취소할 때만 내보내기를 멈춘다. 다른 파일로 넘어가는 것은 취소가 아니다.
+            if (ReferenceEquals(_exportMedia, CurrentMedia)) _exportCts?.Cancel();
             IsTrimMode = false;
             TrimInSec = null; TrimOutSec = null;
             _ = _ipc.ClearAbLoop();
@@ -316,6 +312,8 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
             if (!Set(ref _state, value)) return;
             if (value != PlayerState.Failed)
                 FailureKind = PlayerFailureKind.None;
+            if (value == PlayerState.Loading) WatchSlowLoad();
+            else _isSlowLoad = false;
             Raise(nameof(IsAudioPlayback));
             Raise(nameof(IsVideoSurfaceVisible));
             Raise(nameof(IsFirstRunPreparing));
@@ -442,7 +440,29 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
     /// <summary>mpv child hwnd를 보여야 할 조건 — 비디오/이미지일 때만. 오디오는 Hidden.</summary>
     public bool IsVideoSurfaceVisible =>
         CurrentMedia?.Kind is MediaKind.Video or MediaKind.Image &&
-        State is PlayerState.Playing or PlayerState.Paused or PlayerState.Ready or PlayerState.Loading;
+        (State is PlayerState.Playing or PlayerState.Paused or PlayerState.Ready ||
+         State == PlayerState.Loading && !_isSlowLoad);
+
+    // 1초 안의 대기는 따로 알리지 않아도 흐름이 끊기지 않는다(Nielsen의 응답 시간 한계). 그보다 늦어지면
+    // 검은 네이티브 영상 창을 치워 그 뒤의 로딩 카드를 보여 준다.
+    private const int SlowLoadCardDelayMs = 1000;
+    private bool _isSlowLoad;
+    private int _slowLoadWatch;
+    internal Func<TimeSpan, CancellationToken, Task> SlowLoadWait { get; set; } = Task.Delay;
+
+    private async void WatchSlowLoad()
+    {
+        var watch = ++_slowLoadWatch;
+        try { await SlowLoadWait(TimeSpan.FromMilliseconds(SlowLoadCardDelayMs), _lifetimeCts.Token); }
+        catch (OperationCanceledException) { return; }
+        OnUi(() =>
+        {
+            if (watch != _slowLoadWatch || State != PlayerState.Loading) return;
+            _isSlowLoad = true;
+            Raise(nameof(IsVideoSurfaceVisible));
+        });
+    }
+
     public bool IsFirstRunPreparing => State == PlayerState.Loading && CurrentMedia is null;
     public bool IsLoading => State == PlayerState.Loading;
     public bool IsBottomBarVisible => !IsFirstRunPreparing;
@@ -736,14 +756,29 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
             IsUpdateAvailable = true;
 
             if (!string.Equals(_promptedUpdateVersion, newVersion, StringComparison.OrdinalIgnoreCase))
-            {
-                _promptedUpdateVersion = newVersion;
-                UpdatePromptRequested?.Invoke(new UpdatePromptRequest(newVersion, readyToApply, portable));
-            }
+                PromptPendingUpdate();
         });
     }
 
-    public async Task ApplyPendingUpdateAsync()
+    private void PromptPendingUpdate()
+    {
+        _promptedUpdateVersion = UpdateNewVersion;
+        UpdatePromptRequested?.Invoke(
+            new UpdatePromptRequest(UpdateNewVersion!, _updateReadyToApply, _updatePortable) { Info = _pendingUpdate });
+    }
+
+    // 안내창이 떠 있는 동안 확인된 더 새 버전은 창이 그 안내를 띄우지 못하므로, 답을 받은 뒤 다시 안내한다.
+    private bool OfferNewerThan(UpdatePromptRequest shown)
+    {
+        if (!IsUpdateAvailable ||
+            string.Equals(shown.NewVersion, UpdateNewVersion, StringComparison.OrdinalIgnoreCase))
+            return false;
+        PromptPendingUpdate();
+        return true;
+    }
+
+    /// <param name="shown">사용자가 수락한 안내창. 없으면(상단 버튼) 지금 보이는 버전을 적용한다.</param>
+    public async Task ApplyPendingUpdateAsync(UpdatePromptRequest? shown = null)
     {
         if (_applyingUpdate) return;
         _applyingUpdate = true;
@@ -752,7 +787,7 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
         try
         {
             var result = await UpdateApplier(
-                _pendingUpdate,
+                shown is null ? _pendingUpdate : shown.Info,
                 () => Services.UpdaterService.RestartArguments(CurrentMedia?.FullPath)).ConfigureAwait(false);
             if (result == Services.UpdateApplyResult.Failed)
                 OnUi(() => Toast?.Invoke(L("UpdateApplyFailed")));
@@ -769,19 +804,19 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
                 {
                     _applyingUpdate = false;
                     ApplyUpdateCommand.RaiseCanExecuteChanged();
+                    if (shown is not null) OfferNewerThan(shown);
                 });
         }
     }
 
-    public void DismissPendingUpdate()
+    public void DismissPendingUpdate(UpdatePromptRequest? shown = null)
     {
         OnUi(() =>
         {
-            if (UpdateNewVersion is { Length: > 0 } version)
-            {
+            if ((shown?.NewVersion ?? UpdateNewVersion) is { Length: > 0 } version)
                 UpdateState.Dismiss(version);
-                _promptedUpdateVersion = null;
-            }
+            if (shown is not null && OfferNewerThan(shown)) return;
+            _promptedUpdateVersion = null;
             IsUpdateAvailable = false;
         });
     }
@@ -959,7 +994,12 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
     public bool IsTrimMode
     {
         get => _isTrimMode;
-        set => Set(ref _isTrimMode, value);
+        set
+        {
+            if (!Set(ref _isTrimMode, value)) return;
+            NextCommand.RaiseCanExecuteChanged();
+            PrevCommand.RaiseCanExecuteChanged();
+        }
     }
 
     // ─── Trim state ────────────────────────────────────────────────────
@@ -1044,17 +1084,30 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
         SeekAbsoluteTo(inS);
     }
 
-    private async Task<bool> ExecuteTrimAsync(TrimOutputMode outputMode)
+    // 내보내기가 화면과 설치된 런타임에 닿는 두 곳.
+    internal Func<string?> FfmpegLocator { get; set; } = Services.TrimService.FindFfmpeg;
+    internal Func<Microsoft.Win32.SaveFileDialog, string?> PickTrimOutput { get; set; }
+        = dialog => dialog.ShowDialog() == true ? dialog.FileName : null;
+    private CancellationTokenSource? _exportCts;
+    private MediaItem? _exportMedia;
+
+    // 창을 닫아서 멈춘 것은 알리지 않는다.
+    private void ReportExportCanceled()
     {
-        if (_trimBusy) return false;
+        if (!_lifetimeCts.IsCancellationRequested) Toast?.Invoke(L("TrimOperationCanceled"));
+    }
+
+    private async Task ExecuteTrimAsync(TrimOutputMode outputMode)
+    {
+        if (_trimBusy) return;
         if (CurrentMedia is null)
-        { Toast?.Invoke(L("NoPlayingMedia")); return false; }
+        { Toast?.Invoke(L("NoPlayingMedia")); return; }
         if (CurrentMedia.Kind == MediaKind.Image)
-        { Toast?.Invoke(L("ImageCannotTrim")); return false; }
+        { Toast?.Invoke(L("ImageCannotTrim")); return; }
         if (outputMode == TrimOutputMode.VideoOnly && CurrentMedia.Kind != MediaKind.Video)
-        { Toast?.Invoke(L("VideoOnlyNeedsVideo")); return false; }
+        { Toast?.Invoke(L("VideoOnlyNeedsVideo")); return; }
         if (!HasTrimRange)
-        { Toast?.Invoke(L("TrimNeedInOut")); return false; }
+        { Toast?.Invoke(L("TrimNeedInOut")); return; }
 
         var media = CurrentMedia;
         var src = media.FullPath;
@@ -1062,33 +1115,36 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
         var outS = _trimOutSec!.Value;
         _trimBusy = true;
         RaiseTrimExportCommands();
+        using var export = CancellationTokenSource.CreateLinkedTokenSource(_lifetimeCts.Token);
+        _exportCts = export;
+        _exportMedia = media;
         try
         {
             // ffmpeg 확인은 백그라운드에서 돌기 때문에 그 사이 창이 닫혔을 수 있다. 닫힌 뒤 대화상자를 띄우지 않는다.
-            var ffmpeg = await Task.Run(Services.TrimService.FindFfmpeg).ConfigureAwait(true);
-            if (_lifetimeCts.IsCancellationRequested) return false;
+            var ffmpeg = await Task.Run(FfmpegLocator).ConfigureAwait(true);
+            if (export.IsCancellationRequested) { ReportExportCanceled(); return; }
             if (ffmpeg is null)
             {
                 Toast?.Invoke(L("FfmpegPreparing"));
                 var prepared = await Services.RuntimeDependencyService
-                    .EnsureFfmpegAsync(UpdateFfmpegPrepareStatus, _lifetimeCts.Token)
+                    .EnsureFfmpegAsync(UpdateFfmpegPrepareStatus, export.Token)
                     .ConfigureAwait(true);
-                if (_lifetimeCts.IsCancellationRequested) return false;
+                if (export.IsCancellationRequested) { ReportExportCanceled(); return; }
                 ffmpeg = prepared.Success
-                    ? await Task.Run(Services.TrimService.FindFfmpeg).ConfigureAwait(true)
+                    ? await Task.Run(FfmpegLocator).ConfigureAwait(true)
                     : null;
-                if (_lifetimeCts.IsCancellationRequested) return false;
+                if (export.IsCancellationRequested) { ReportExportCanceled(); return; }
                 if (ffmpeg is null)
                 {
                     Toast?.Invoke(LF("FfmpegPrepareFailed", prepared.Error));
-                    return false;
+                    return;
                 }
             }
 
             // 준비 중 다른 파일로 이동했다면 이전 파일의 trim 대화상자를 뒤늦게 열지 않는다.
             if (!ReferenceEquals(CurrentMedia, media) ||
                 _trimInSec != inS || _trimOutSec != outS)
-                return false;
+                return;
 
             var srcDir = System.IO.Path.GetDirectoryName(src) ?? Environment.CurrentDirectory;
             var srcName = System.IO.Path.GetFileNameWithoutExtension(src);
@@ -1097,19 +1153,20 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
             try
             {
                 outputExt = outputMode == TrimOutputMode.AudioOnly
-                    ? await Services.TrimService.RecommendAudioExtensionAsync(src, _lifetimeCts.Token)
+                    ? await Services.TrimService.RecommendAudioExtensionAsync(src, export.Token)
                         .ConfigureAwait(true)
                     : srcExt;
             }
             catch (OperationCanceledException)
             {
-                return false;
+                ReportExportCanceled();
+                return;
             }
 
-            if (_lifetimeCts.IsCancellationRequested ||
-                !ReferenceEquals(CurrentMedia, media) ||
+            if (export.IsCancellationRequested) { ReportExportCanceled(); return; }
+            if (!ReferenceEquals(CurrentMedia, media) ||
                 _trimInSec != inS || _trimOutSec != outS)
-                return false;
+                return;
 
             var suffix = outputMode switch
             {
@@ -1130,28 +1187,35 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
                 DefaultExt = outputExt,
                 OverwritePrompt = true,
             };
-            if (dlg.ShowDialog() != true)
-                return false;
+            if (PickTrimOutput(dlg) is not { } destination)
+                return;
 
             Toast?.Invoke(L(InProgressKey(outputMode)));
             var res = await Services.TrimService.TrimAsync(
-                src, inS, outS, dlg.FileName, outputMode, _lifetimeCts.Token).ConfigureAwait(true);
-            if (_lifetimeCts.IsCancellationRequested) return false;
+                FfmpegLocator, src, inS, outS, destination, outputMode, export.Token).ConfigureAwait(true);
+            if (_lifetimeCts.IsCancellationRequested) return;
             if (res.Success && res.OutputPath is not null)
             {
                 var name = System.IO.Path.GetFileName(res.OutputPath);
                 Toast?.Invoke(LF(SavedKey(outputMode), name));
                 Services.AppLog.Info($"Trim[{outputMode}] saved: {res.OutputPath}");
-                return true;
+                // 내보낸 그 구간만 지운다. 그 사이 다시 잡은 구간이나 다른 파일의 구간은 남긴다.
+                if (ReferenceEquals(CurrentMedia, media) && _trimInSec == inS && _trimOutSec == outS)
+                    ExitTrimModeAfterSave();
+            }
+            else if (export.IsCancellationRequested)
+            {
+                ReportExportCanceled();
             }
             else
             {
                 Toast?.Invoke(LF(FailedKey(outputMode), res.Error));
-                return false;
             }
         }
         finally
         {
+            _exportCts = null;
+            _exportMedia = null;
             _trimBusy = false;
             RaiseTrimExportCommands();
         }
@@ -1288,28 +1352,88 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
         StartOpenPath(path, subtitles: null);
     }
 
+    // 드롭·대화상자·다른 실행·명령줄이 같은 자리를 써서 마지막 요청 하나만 남는다.
+    private Action? _queuedOpen;
+    private int _userChoiceRevision;
+
+    /// <summary>재생 엔진을 준비·연결하는 동안 켠다. 그 사이의 열기 요청은 보관한다.</summary>
+    internal bool IsEngineStarting { get; set; }
+
+    internal void QueueOpen(string path)
+    {
+        BeginUserChoice();
+        _queuedOpen = () => OpenPath(path);
+    }
+
+    /// <summary>엔진 연결에 성공하면 호출한다. 남은 엔진 실패 화면을 걷고, 보던 파일과 보관한 요청을 연다.</summary>
+    internal void CompleteEngineStart(MediaItem? resume = null)
+    {
+        IsEngineStarting = false;
+        var request = _queuedOpen;
+        _queuedOpen = null;
+        if (FailureKind == PlayerFailureKind.Backend)
+        {
+            StatusMessage = "";
+            State = PlayerState.Loading;
+        }
+        // 보던 파일을 먼저 잇고 그 위에 새 요청을 연다. 요청이 거절되거나 빈 폴더여도 보던 것이 재생된다.
+        if (resume is not null) StartMedia(resume, startAtSec: null);
+        if (request is not null) request();
+        else LeavePreparingScreen();
+    }
+
+    // 새 선택은 늦게 끝나는 폴더 열기와 보관해 둔 요청을 대신한다.
+    private void BeginUserChoice()
+    {
+        _userChoiceRevision++;
+        _queuedOpen = null;
+    }
+
+    private bool HasPlayableMedia =>
+        CurrentMedia is not null && _ipc.IsConnected &&
+        State is PlayerState.Playing or PlayerState.Paused or PlayerState.Ready or PlayerState.Loading;
+
+    // 재생 중인 것이 있으면 화면과 소리를 그대로 두고 이유만 알린다.
+    private void RejectOpen(string key, string detail)
+    {
+        if (HasPlayableMedia)
+        {
+            Toast?.Invoke(LF(key, detail));
+            return;
+        }
+        CancelPendingPlaylist();
+        Interlocked.Increment(ref _openRequestRevision);
+        SetLocalizedFailure(PlayerFailureKind.Media, key, detail);
+    }
+
     private void StartOpenPath(string path, IReadOnlyList<string>? subtitles)
     {
-        CancelPendingPlaylist();
-        var requestRevision = Interlocked.Increment(ref _openRequestRevision);
         Services.AppLog.Info($"OpenPath: '{path}' state={State} ipcConn={_ipc.IsConnected}");
         if (string.IsNullOrWhiteSpace(path)) { Services.AppLog.Warn("OpenPath: empty path"); return; }
+        BeginUserChoice();
         try { path = Path.GetFullPath(path); } catch { /* 아래 validation에서 안전하게 거절 */ }
+        if (IsEngineStarting)
+        {
+            _queuedOpen = () => StartOpenPath(path, subtitles);
+            return;
+        }
         if (!File.Exists(path))
         {
             if (RecentPathService.IsConfirmedMissing(path))
                 RemoveRecent(path, save: true);
-            SetLocalizedFailure(PlayerFailureKind.Media, "FileNotFound", path);
+            RejectOpen("FileNotFound", path);
             return;
         }
         if (!MediaKindExtensions.IsSupported(path))
         {
-            SetLocalizedFailure(PlayerFailureKind.Media,
-                "UnsupportedFormat", Path.GetExtension(path));
+            RejectOpen("UnsupportedFormat", Path.GetExtension(path));
             return;
         }
+        CancelPendingPlaylist();
+        var requestRevision = Interlocked.Increment(ref _openRequestRevision);
         if (!_ipc.IsConnected)
         {
+            _queuedOpen = () => StartOpenPath(path, subtitles);
             SetLocalizedFailure(PlayerFailureKind.Backend, "MpvDisconnectedRestart");
             return;
         }
@@ -1415,14 +1539,31 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
             .ToArray();
         if (validDirectories.Length == 0) return;
 
+        BeginUserChoice();
+        if (IsEngineStarting)
+        {
+            _queuedOpen = () => OpenFirstPlayableFolder(validDirectories, subtitles);
+            return;
+        }
         CancelPendingPlaylist();
         var requestRevision = Interlocked.Increment(ref _openRequestRevision);
         var sortMode = PlaylistSort;
-        _ = BuildAndOpenFirstFolderAsync(
+        FolderOpen = BuildAndOpenFirstFolderAsync(
             validDirectories,
             sortMode,
             requestRevision,
             subtitles);
+    }
+
+    /// <summary>마지막 폴더 열기. 끝나면 결과 반영이 UI 대기열에 올라가 있다.</summary>
+    internal Task FolderOpen { get; private set; } = Task.CompletedTask;
+
+    // 열 것이 없으면 준비 화면에 머물지 않는다.
+    private void LeavePreparingScreen()
+    {
+        if (!IsFirstRunPreparing) return;
+        StatusMessage = "";
+        State = PlayerState.NoFile;
     }
 
     private async Task BuildAndOpenFirstFolderAsync(
@@ -1432,6 +1573,7 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
         IReadOnlyList<string>? subtitles)
     {
         PlaylistBuildResult? result;
+        var userChoice = _userChoiceRevision;
         try
         {
             result = await Task.Run(() =>
@@ -1455,8 +1597,10 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
             OnUi(() =>
             {
                 if (_lifetimeCts.IsCancellationRequested) return;
-                if (requestRevision != Volatile.Read(ref _openRequestRevision)) return;
+                if (requestRevision != Volatile.Read(ref _openRequestRevision) ||
+                    userChoice != _userChoiceRevision) return;
                 Toast?.Invoke(LF("OpenFolderFailed", ex.Message));
+                LeavePreparingScreen();
             });
             return;
         }
@@ -1465,7 +1609,8 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
         OnUi(() =>
         {
             if (_lifetimeCts.IsCancellationRequested) return;
-            if (requestRevision != Volatile.Read(ref _openRequestRevision)) return;
+            if (requestRevision != Volatile.Read(ref _openRequestRevision) ||
+                userChoice != _userChoiceRevision) return;
             if (PlaylistSort != sortMode)
             {
                 OpenFirstPlayableFolder(directories, subtitles);
@@ -1474,6 +1619,7 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
             if (result is null)
             {
                 Toast?.Invoke(L("NoPlayableMediaInFolder"));
+                LeavePreparingScreen();
                 return;
             }
 
@@ -1495,6 +1641,12 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
     {
         if (_lifetimeCts.IsCancellationRequested) return;
         if (requestRevision != Volatile.Read(ref _openRequestRevision)) return;
+        // 폴더를 읽는 사이 엔진을 다시 연결하기 시작했으면 준비가 끝난 뒤 연다.
+        if (IsEngineStarting)
+        {
+            _queuedOpen = () => CompletePreparedOpen(path, items, sortMode, requestRevision, subtitles);
+            return;
+        }
         if (PlaylistSort != sortMode)
         {
             StartOpenPath(path, subtitles);
@@ -1504,11 +1656,12 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
         {
             if (RecentPathService.IsConfirmedMissing(path))
                 RemoveRecent(path, save: true);
-            SetLocalizedFailure(PlayerFailureKind.Media, "FileNotFound", path);
+            RejectOpen("FileNotFound", path);
             return;
         }
         if (!_ipc.IsConnected)
         {
+            _queuedOpen = () => CompletePreparedOpen(path, items, sortMode, requestRevision, subtitles);
             SetLocalizedFailure(PlayerFailureKind.Backend, "MpvDisconnectedRestart");
             return;
         }
@@ -1523,7 +1676,7 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
         if (media is null && Playlist.Count > 0) media = Playlist[0];
 
         FolderDisplay = folder ?? "";
-        PlayMedia(media);
+        StartMedia(media, startAtSec: null);
         if (subtitles is not null)
         {
             foreach (var subtitle in subtitles)
@@ -1609,7 +1762,18 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
         }), System.Windows.Threading.DispatcherPriority.ApplicationIdle);
     }
 
-    public void PlayMedia(MediaItem? media) => StartMedia(media, startAtSec: null);
+    /// <summary>사용자가 고른 항목을 재생한다(재생목록·이전/다음).</summary>
+    public void PlayMedia(MediaItem? media)
+    {
+        if (media is null) return;
+        BeginUserChoice();
+        if (IsEngineStarting)
+        {
+            _queuedOpen = () => PlayMedia(media);
+            return;
+        }
+        StartMedia(media, startAtSec: null);
+    }
 
     private void StartMedia(MediaItem? media, double? startAtSec)
     {
@@ -1638,10 +1802,13 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
         media.ErrorMessage = null;
         CurrentMedia = media;
         FileNameDisplay = media.FileName;
-        State = PlayerState.Loading;
+        // 로딩 중에 파일을 넘기면 느린 로딩의 지연을 새 파일부터 다시 잰다.
+        if (State == PlayerState.Loading) WatchSlowLoad();
+        else State = PlayerState.Loading;
         SetLocalizedStatus("LoadingStatus");
         IsAtEnd = false;
-        _pendingStartSec = startAtSec;
+        // 편집 중 같은 파일을 다시 올리면(엔진 재시작) 새 mpv에도 구간 반복을 걸고 IN에서 시작한다.
+        _pendingStartSec = startAtSec ?? (IsTrimMode && HasTrimRange ? _trimInSec : null);
         // MP3 exact seek이 13~38ms의 엉뚱한 오디오로 시작하는 것을 막는다 (ao=pcm 캡처로 실측).
         // 영상은 키프레임 직후 seek마다 GOP 전체를 다시 디코딩해 느려지므로 0으로 둔다.
         _ = _ipc.SendAsync("set_property", "hr-seek-demuxer-offset", media.Kind == MediaKind.Audio ? 0.25 : 0.0);
@@ -1802,11 +1969,17 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
     // mpv가 EOF에서 파일을 내렸을 때 다시 loadfile한 뒤 file-loaded에서 적용할 시작 위치.
     private double? _pendingStartSec;
 
+    // 드래그가 시작된 파일. 자동으로 다음 파일로 넘어간 뒤의 위치는 새 파일에 보내지 않는다.
+    private MediaItem? _seekGestureMedia;
+    private bool SeekGestureLeftItsFile =>
+        _seekGestureMedia is not null && !ReferenceEquals(_seekGestureMedia, CurrentMedia);
+
     public void BeginSeek()
     {
         _pendingPlaylistEndReason = null;
         Interlocked.Increment(ref _seekRevision);
         _seekSentSec = null;
+        _seekGestureMedia = CurrentMedia;
         Seeking = true;
     }
 
@@ -1818,19 +1991,42 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
     /// </summary>
     public async void EndSeek(double seconds)
     {
+        var leftItsFile = SeekGestureLeftItsFile;
+        _seekGestureMedia = null;
+        if (leftItsFile) return;
         _pendingPlaylistEndReason = null;
         var revision = Volatile.Read(ref _seekRevision);
+        var media = CurrentMedia;
         TimePos = seconds;
         if (_seekSentSec != seconds)
             SendAbsoluteSeek(seconds);
         // mpv가 새 위치를 반영한 time-pos를 보내기 충분한 시간 동안 Seeking 유지
         try { await Task.Delay(250, _lifetimeCts.Token).ConfigureAwait(false); }
         catch (OperationCanceledException) { return; }
+        // 창 안에서 버린 time-pos가 마지막일 수 있다(일시정지 중에는 seek마다 한 번만 온다). mpv에 실제 위치를 묻는다.
+        var position = await ReadTimePosAsync().ConfigureAwait(false);
         OnUi(() =>
         {
-            if (revision == Volatile.Read(ref _seekRevision))
-                Seeking = false;
+            if (revision != Volatile.Read(ref _seekRevision)) return;
+            // 다시 로드하는 중의 TimePos는 아직 적용되지 않은 목표 위치다.
+            if (position is { } actual && ReferenceEquals(media, CurrentMedia) &&
+                _pendingStartSec is null && !IsAtEnd && State != PlayerState.Loading)
+                TimePos = actual;
+            Seeking = false;
         });
+    }
+
+    private async Task<double?> ReadTimePosAsync()
+    {
+        try
+        {
+            var value = await _ipc.CommandAsync("get_property", "time-pos").ConfigureAwait(false);
+            return TryGetDouble(value, out var seconds) ? seconds : null;
+        }
+        catch (Exception ex) when (ex is IOException or InvalidOperationException or TimeoutException)
+        {
+            return null; // 파일이 내려갔거나 연결이 끊겼다.
+        }
     }
 
     /// <summary>드래그 중 live preview seek. UI(TimePos)를 즉시 갱신하고 mpv에도 명령.
@@ -1840,6 +2036,7 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
     /// 편집 IN 손잡이처럼 소리로 위치를 찾는 드래그만 previewAudio로 오디오에도 seek한다.</summary>
     public void LiveSeek(double seconds, bool previewAudio = false)
     {
+        if (SeekGestureLeftItsFile) return;
         _pendingPlaylistEndReason = null;
         TimePos = seconds;
         if (!previewAudio && CurrentMedia?.Kind == MediaKind.Audio) return;
@@ -2010,9 +2207,7 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
             State = IsPaused ? PlayerState.Paused : PlayerState.Playing;
             IsAtEnd = false;
             StatusMessage = "";
-            // EOF 후 자동 next 시: mpv가 keep-open=yes로 pause=true 상태일 수 있음.
-            // 새 파일 로드되면 무조건 재생되도록 한 번 더 보장.
-            _ = _ipc.SetPause(false);
+            // 재생 시작은 StartMedia가 loadfile과 함께 보낸다. 여기서 다시 풀면 로딩 중에 누른 일시정지가 사라진다.
 
             if (_pendingStartSec is { } startAt)
             {
@@ -2053,7 +2248,7 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
                 if (Repeat == RepeatMode.RepeatOne && CurrentMedia is not null)
                 {
                     Services.AppLog.Info("  -> RepeatOne replay");
-                    PlayMedia(CurrentMedia);
+                    StartMedia(CurrentMedia, startAtSec: null);
                     return;
                 }
 
@@ -2074,7 +2269,7 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
                     if (rnd is not null)
                     {
                         Services.AppLog.Info($"  -> Shuffle next (sameKind) -> {rnd.FileName}");
-                        PlayMedia(rnd);
+                        StartMedia(rnd, startAtSec: null);
                         return;
                     }
                 }
@@ -2094,7 +2289,7 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
                 if (nextSame is not null)
                 {
                     Services.AppLog.Info($"  -> Next (sameKind) -> {nextSame.FileName}");
-                    PlayMedia(nextSame);
+                    StartMedia(nextSame, startAtSec: null);
                     return;
                 }
 
@@ -2104,7 +2299,7 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
                     if (firstSame is not null)
                     {
                         Services.AppLog.Info($"  -> RepeatAll wrap (sameKind) -> {firstSame.FileName}");
-                        PlayMedia(firstSame);
+                        StartMedia(firstSame, startAtSec: null);
                         return;
                     }
                 }

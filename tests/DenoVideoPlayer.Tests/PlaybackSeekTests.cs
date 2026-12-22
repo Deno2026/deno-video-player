@@ -483,6 +483,379 @@ public sealed class PlaybackSeekTests
         await Until(() => vm.State == PlayerState.Playing);
     });
 
+    [Fact]
+    public Task CancellingTheEditorStopsTheExportAndKeepsTheExistingFile() => WithPlayer(async (vm, mpv, files) =>
+    {
+        var folder = Path.GetDirectoryName(files[0])!;
+        await OpenAndLoad(vm, mpv, files[0]);
+        var export = await StartHeldExport(vm, folder);
+
+        vm.ExitFullscreenCommand.Execute(null); // Esc
+
+        await Until(() => export.Toasts.Contains("작업이 취소되었습니다."));
+        Assert.Equal("existing", File.ReadAllText(export.Destination));
+        Assert.Empty(Directory.GetFiles(folder, "*.partial.mp4"));
+        Assert.DoesNotContain(export.Toasts, toast => toast.StartsWith("자르기 실패"));
+    });
+
+    [Theory]
+    [InlineData("unchanged", null, null)]
+    [InlineData("adjusted", 0.0, 6.0)]
+    [InlineData("anotherFile", 1.0, 4.0)]
+    public Task ExportRunsToTheEndAndClearsOnlyTheSelectionItExported(string meanwhile, double? keptIn, double? keptOut)
+        => WithPlayer(async (vm, mpv, files) =>
+        {
+            await OpenAndLoad(vm, mpv, files[0]);
+            var export = await StartHeldExport(vm, Path.GetDirectoryName(files[0])!);
+
+            if (meanwhile == "adjusted") vm.TrimOutSec = 6;
+            if (meanwhile == "anotherFile")
+            {
+                vm.OpenPath(files[1]);
+                vm.Duration = 10;
+                vm.ToggleTrimModeCommand.Execute(null);
+                vm.CancelTrimModeCommand.Execute(null); // 새 파일의 편집만 취소한다
+                vm.TimePos = 1;
+                vm.SetTrimInCommand.Execute(null);
+                vm.TimePos = 4;
+                vm.SetTrimOutCommand.Execute(null);
+            }
+            File.WriteAllText(export.Finish, "");
+
+            await Until(() => export.Toasts.Contains("저장됨: kept.mp4"));
+            Assert.StartsWith("exported", File.ReadAllText(export.Destination));
+            Assert.Equal(keptIn, vm.TrimInSec);
+            Assert.Equal(keptOut, vm.TrimOutSec);
+        });
+
+    [Fact]
+    public Task TrimPointToastsShowTheTimeThatWasSet() => WithPlayer(async (vm, mpv, files) =>
+    {
+        await OpenAndLoad(vm, mpv, files[0]);
+        vm.Duration = 10;
+        vm.ToggleTrimModeCommand.Execute(null);
+        var toasts = new List<string>();
+        vm.Toast += toasts.Add;
+
+        vm.TimePos = 2;
+        vm.SetTrimInCommand.Execute(null);
+        vm.TimePos = 5;
+        vm.SetTrimOutCommand.Execute(null);
+
+        Assert.Equal(new[] { "IN  00:02", "OUT 00:05" }, toasts);
+    });
+
+    [Fact]
+    public Task FileSwitchingIsOffWhileTrimmingAndBackAfterwards() => WithPlayer(async (vm, mpv, files) =>
+    {
+        await OpenAndLoad(vm, mpv, files[0]);
+
+        vm.ToggleTrimModeCommand.Execute(null);
+        Assert.False(vm.NextCommand.CanExecute(null));
+        vm.CancelTrimModeCommand.Execute(null);
+        Assert.True(vm.NextCommand.CanExecute(null));
+
+        vm.NextCommand.Execute(null);
+        vm.ToggleTrimModeCommand.Execute(null);
+        Assert.False(vm.PrevCommand.CanExecute(null));
+        vm.ToggleTrimModeCommand.Execute(null);
+        Assert.True(vm.PrevCommand.CanExecute(null));
+    });
+
+    [Fact]
+    public Task DragAcrossAnAutomaticTrackChangeDoesNotSeekTheNewTrack() => WithPlayer(async (vm, mpv, files) =>
+    {
+        var next = Path.Combine(Path.GetDirectoryName(files[2])!, "d.mp3");
+        File.WriteAllBytes(next, []);
+        await OpenAndLoad(vm, mpv, files[2]);
+        var now = DateTime.UtcNow;
+        var drag = new SeekDragController(vm, () => now);
+        drag.Press(10);
+
+        await mpv.EndOfFileAsync();
+        await Until(() => mpv.Loads.Count == 2);
+        await mpv.LoadedAsync(next);
+        await Until(() => vm.State == PlayerState.Playing);
+        now = now.AddMilliseconds(200);
+        drag.Move(30, leftButtonDown: true);
+        drag.End(30);
+        await mpv.TimePosAsync(3);
+
+        await Until(() => vm.TimePos == 3);
+        Assert.Empty(mpv.Seeks);
+    });
+
+    [Fact]
+    public Task PausePressedWhileLoadingSurvivesTheLoad() => WithPlayer(async (vm, mpv, files) =>
+    {
+        vm.OpenPath(files[0]);
+        vm.PlayPauseCommand.Execute(null);
+        await mpv.EmitAsync("""{"event":"property-change","id":1,"name":"pause","data":true}""");
+        await Until(() => vm.IsPaused);
+        await mpv.LoadedAsync(files[0]);
+        await Until(() => vm.State == PlayerState.Paused);
+
+        // 뒤이어 보낸 명령이 도착했으면 로드 처리에서 보낸 것도 모두 도착했다.
+        vm.Volume = 33;
+        await Until(() => mpv.SetProperties.Contains(("volume", "33")));
+        Assert.Equal("true", mpv.SetProperties.Last(property => property.Name == "pause").Value);
+
+        await Until(() => vm.Playlist.Count == 2);
+        vm.NextCommand.Execute(null);
+        await mpv.LoadedAsync(files[1]);
+        await Until(() => vm.State == PlayerState.Playing);
+        await Until(() => mpv.SetProperties.Last(property => property.Name == "pause").Value == "false");
+    });
+
+    [Fact]
+    public Task ArrowKeyRightAfterASeekBarClickShowsWhereMpvReallyIs() => WithPlayer(async (vm, mpv, files) =>
+    {
+        await OpenAndLoad(vm, mpv, files[0]);
+        await mpv.EmitAsync("""{"event":"property-change","id":1,"name":"pause","data":true}""");
+        await Until(() => vm.IsPaused);
+        var drag = new SeekDragController(vm);
+
+        drag.Press(30);
+        drag.End(30);
+        vm.Seek5ForwardCommand.Execute(null);
+        await mpv.TimePosAsync(35); // 일시정지 중에는 이 한 번뿐이다.
+
+        await Until(() => vm.TimePos == 35 && !vm.Seeking);
+    });
+
+    [Fact]
+    public Task TrimPreviewResumesInsideTheRangeAfterAnEngineRestart() => WithPlayer(async (vm, mpv, files) =>
+    {
+        await OpenAndLoad(vm, mpv, files[0]);
+        vm.Duration = 10;
+        vm.ToggleTrimModeCommand.Execute(null);
+        vm.TrimInSec = 2;
+        vm.TrimOutSec = 6;
+        await Until(() => mpv.SeekCount == 1);
+        mpv.SetProperties.Clear();
+
+        vm.CompleteEngineStart(vm.CurrentMedia); // 엔진을 다시 연결한 뒤 창이 하는 일
+        await mpv.LoadedAsync(files[0]);
+
+        await Until(() => mpv.SeekCount == 2);
+        Assert.Equal(new SeekCall(2, "absolute"), mpv.Seeks[1]);
+        Assert.Contains(("ab-loop-a", "2"), mpv.SetProperties);
+        Assert.Contains(("ab-loop-b", "6"), mpv.SetProperties);
+    });
+
+    [Theory]
+    [InlineData("next", "b.mp4")]
+    [InlineData("autoAdvance", "x.mp4")]
+    public Task OnlyTheUsersNewerChoiceReplacesASlowFolder(string meanwhile, string expected)
+        => WithPlayer(async (vm, mpv, files) =>
+        {
+            await OpenAndLoad(vm, mpv, files[0]);
+            var folder = Directory.CreateDirectory(Path.Combine(Path.GetDirectoryName(files[0])!, "slow")).FullName;
+            File.WriteAllBytes(Path.Combine(folder, "x.mp4"), []);
+
+            vm.TryOpenDroppedFiles([folder]);
+            if (meanwhile == "next") vm.NextCommand.Execute(null);
+            else Invoke(vm, "OnEndFile", "eof");
+
+            await vm.FolderOpen;
+            await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
+            Assert.Equal(expected, vm.CurrentMedia!.FileName);
+        });
+
+    [Fact]
+    public Task FileDroppedWhileTheEngineStartsOpensWithItsSubtitleWhenReady() => WithPlayer(async (vm, mpv, files) =>
+    {
+        var subtitle = Path.ChangeExtension(files[0], ".srt");
+        File.WriteAllText(subtitle, "");
+        vm.IsEngineStarting = true;
+        vm.State = PlayerState.Loading; // 준비 화면
+
+        vm.TryOpenDroppedFiles([files[0], subtitle]);
+        Assert.True(vm.IsFirstRunPreparing);
+
+        Assert.True(await vm.ConnectIpcAsync());
+        vm.CompleteEngineStart();
+        await Until(() => mpv.Subtitles.Contains(subtitle));
+        Assert.Equal(new[] { files[0] }, mpv.Loads);
+        await mpv.LoadedAsync(files[0]);
+        await Until(() => vm.State == PlayerState.Playing);
+    }, connect: false);
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public Task OnlyTheNewestRequestOpensWhenTheEngineIsReady(bool externalLast) => WithPlayer(async (vm, mpv, files) =>
+    {
+        vm.IsEngineStarting = true;
+        if (externalLast)
+        {
+            vm.TryOpenDroppedFiles([files[0]]);
+            vm.QueueOpen(files[1]);
+        }
+        else
+        {
+            vm.QueueOpen(files[1]);
+            vm.TryOpenDroppedFiles([files[0]]);
+        }
+
+        Assert.True(await vm.ConnectIpcAsync());
+        vm.CompleteEngineStart();
+
+        await Until(() => mpv.Loads.Count == 1);
+        Assert.Equal(externalLast ? files[1] : files[0], mpv.Loads.Single());
+    }, connect: false);
+
+    [Fact]
+    public Task EngineFailureIsStillReportedAndARetryOpensTheWaitingFile() => WithPlayer(async (vm, mpv, files) =>
+    {
+        vm.IsEngineStarting = true;
+        vm.TryOpenDroppedFiles([files[0]]);
+        vm.SetLocalizedFailure(PlayerFailureKind.Backend, "MpvIpcFailed");
+        vm.IsEngineStarting = false; // 시작 실패
+        Assert.Equal(PlayerState.Failed, vm.State);
+        Assert.True(vm.CanRetryBackend);
+
+        vm.IsEngineStarting = true;
+        Assert.True(await vm.ConnectIpcAsync());
+        vm.CompleteEngineStart();
+
+        await Until(() => mpv.Loads.Count == 1);
+        await mpv.LoadedAsync(files[0]);
+        await Until(() => vm.State == PlayerState.Playing);
+    }, connect: false);
+
+    [Fact]
+    public Task AnUnplayableWaitingRequestStillResumesTheCurrentFile() => WithPlayer(async (vm, mpv, files) =>
+    {
+        await OpenAndLoad(vm, mpv, files[0]);
+        var toasts = new List<string>();
+        vm.Toast += toasts.Add;
+        vm.IsEngineStarting = true; // 엔진 재시작
+        vm.OpenPath(Path.Combine(Path.GetDirectoryName(files[0])!, "missing.mp4"));
+        vm.State = PlayerState.Loading;
+
+        vm.CompleteEngineStart(vm.CurrentMedia);
+        await mpv.LoadedAsync(files[0]);
+
+        await Until(() => vm.State == PlayerState.Playing);
+        Assert.StartsWith("파일을 찾을 수 없습니다: ", Assert.Single(toasts));
+        Assert.Equal(new[] { files[0], files[0] }, mpv.Loads);
+    });
+
+    [Theory]
+    [InlineData("missing.mp4", false, "파일을 찾을 수 없습니다: ")]
+    [InlineData("notes.txt", true, "지원하지 않는 형식: .txt")]
+    public Task AnUnplayableChoiceKeepsTheCurrentVideoOnScreenAndSaysWhy(string name, bool exists, string reason)
+        => WithPlayer(async (vm, mpv, files) =>
+        {
+            await OpenAndLoad(vm, mpv, files[0]);
+            var other = Path.Combine(Path.GetDirectoryName(files[0])!, name);
+            if (exists) File.WriteAllText(other, "");
+            var toasts = new List<string>();
+            vm.Toast += toasts.Add;
+
+            vm.OpenPath(other);
+
+            Assert.Equal(PlayerState.Playing, vm.State);
+            Assert.True(vm.IsVideoSurfaceVisible);
+            Assert.Equal(files[0], vm.CurrentMedia!.FullPath);
+            Assert.StartsWith(reason, Assert.Single(toasts));
+        });
+
+    [Fact]
+    public Task OnlyASlowLoadUncoversTheLoadingCard() => WithPlayer(async (vm, mpv, files) =>
+    {
+        var delays = new List<TaskCompletionSource>();
+        vm.SlowLoadWait = (_, _) =>
+        {
+            delays.Add(new TaskCompletionSource());
+            return delays[^1].Task;
+        };
+        var surface = false;
+        vm.PropertyChanged += (_, e) =>
+        {
+            if (e.PropertyName == nameof(vm.IsVideoSurfaceVisible)) surface = vm.IsVideoSurfaceVisible;
+        };
+
+        vm.OpenPath(files[0]);
+        var quick = delays[^1];
+        await mpv.LoadedAsync(files[0]);
+        await Until(() => vm.State == PlayerState.Playing);
+        await Elapse(quick);
+        Assert.True(surface);
+
+        await Until(() => vm.Playlist.Count == 2);
+        vm.NextCommand.Execute(null);
+        var switchedAway = delays[^1];
+        vm.PrevCommand.Execute(null);
+        var slow = delays[^1];
+        await Elapse(switchedAway);
+        Assert.True(surface);
+
+        await Elapse(slow);
+        Assert.False(surface);
+        vm.NextCommand.Execute(null); // 카드가 떠 있을 때 넘겨도 검은 화면이 다시 덮지 않는다.
+        Assert.False(surface);
+
+        await mpv.LoadedAsync(files[1]);
+        await Until(() => vm.State == PlayerState.Playing);
+        Assert.True(surface);
+    });
+
+    [Fact]
+    public Task ARejectedScreenshotReportsMpvsReason() => WithPlayer(async (vm, mpv, files) =>
+    {
+        await OpenAndLoad(vm, mpv, files[0]);
+        vm.Settings.ScreenshotFolder = Path.GetDirectoryName(files[0]);
+        var toasts = new List<string>();
+        vm.Toast += toasts.Add;
+
+        vm.ScreenshotCommand.Execute(null);
+
+        await Until(() => toasts.Count == 1);
+        Assert.StartsWith("스크린샷 실패: ", toasts[0]);
+        Assert.Contains("error running command", toasts[0]);
+    }, mpv => mpv.RejectedCommands.Add("screenshot-to-file"));
+
+    private sealed record HeldExport(string Destination, string Finish, List<string> Toasts);
+
+    // 진짜 TrimService가 도는 내보내기. ffmpeg 자리의 스크립트는 출력 파일을 쓴 뒤 finish 파일이 생겨야 끝난다.
+    private static async Task<HeldExport> StartHeldExport(MainViewModel vm, string folder)
+    {
+        var ffmpeg = Path.Combine(folder, "ffmpeg.cmd");
+        File.WriteAllText(ffmpeg, string.Join("\r\n",
+            "@echo off",
+            "set \"here=%~dp0\"",
+            ":args",
+            "set \"target=%~1\"",
+            "shift",
+            "if not \"%~1\"==\"\" goto args",
+            ">\"%target%\" echo exported",
+            ":hold",
+            "if exist \"%here%finish\" exit /b 0",
+            "ping -n 2 127.0.0.1 >nul",
+            "goto hold",
+            ""));
+        var destination = Path.Combine(folder, "kept.mp4");
+        File.WriteAllText(destination, "existing");
+        vm.FfmpegLocator = () => ffmpeg;
+        vm.PickTrimOutput = _ => destination;
+        var toasts = new List<string>();
+        vm.Toast += toasts.Add;
+
+        vm.Duration = 10;
+        vm.ToggleTrimModeCommand.Execute(null);
+        vm.ExecuteTrimCommand.Execute(null);
+        await Until(() => Directory.GetFiles(folder, "*.partial.mp4").Length == 1);
+        return new HeldExport(destination, Path.Combine(folder, "finish"), toasts);
+    }
+
+    private static async Task Elapse(TaskCompletionSource delay)
+    {
+        delay.SetResult();
+        await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
+    }
+
     private static async Task OpenAndLoad(MainViewModel vm, FakeMpv mpv, string path)
     {
         vm.OpenPath(path);
@@ -491,7 +864,10 @@ public sealed class PlaybackSeekTests
         await Until(() => Get(vm, "_pendingPlaylistMedia") is null);
     }
 
-    private static Task WithPlayer(Func<MainViewModel, FakeMpv, string[], Task> action, Action<FakeMpv>? configure = null)
+    private static Task WithPlayer(
+        Func<MainViewModel, FakeMpv, string[], Task> action,
+        Action<FakeMpv>? configure = null,
+        bool connect = true)
     {
         var completion = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var thread = new Thread(() =>
@@ -515,7 +891,7 @@ public sealed class PlaybackSeekTests
                     using var mpv = new FakeMpv(engine.PipeName);
                     configure?.Invoke(mpv);
                     using var vm = new MainViewModel(engine, new AppSettings { RecentFiles = [], WindowMaximized = false });
-                    Assert.True(await vm.ConnectIpcAsync());
+                    if (connect) Assert.True(await vm.ConnectIpcAsync());
                     await action(vm, mpv, files);
                     completion.TrySetResult();
                 }
@@ -559,8 +935,11 @@ public sealed class PlaybackSeekTests
         private int seeksWhileIdle;
         private volatile bool idle;
         private double? demuxerOffset;
+        private double position;
 
         public ConcurrentQueue<string> Loads { get; } = new();
+        public ConcurrentQueue<string> Subtitles { get; } = new();
+        public HashSet<string> RejectedCommands { get; } = new();
         public ConcurrentQueue<(string Name, string Value)> SetProperties { get; } = new();
         public HashSet<string> RejectedProperties { get; } = new();
         public ConcurrentQueue<double?> DemuxerOffsets { get; } = new();
@@ -584,12 +963,13 @@ public sealed class PlaybackSeekTests
                     {
                         using var json = JsonDocument.Parse(line);
                         var command = json.RootElement.GetProperty("command");
-                        var rejected = false;
+                        var rejected = RejectedCommands.Contains(command[0].GetString()!);
                         if (command[0].GetString() == "set_property")
                         {
                             SetProperties.Enqueue((command[1].GetString()!, command[2].GetRawText()));
                             rejected = RejectedProperties.Contains(command[1].GetString()!);
                         }
+                        var data = 0.0;
                         switch (command[0].GetString())
                         {
                             case "loadfile":
@@ -602,13 +982,22 @@ public sealed class PlaybackSeekTests
                                 break;
                             case "seek":
                                 if (idle) Interlocked.Increment(ref seeksWhileIdle);
+                                position = command[2].GetString() == "absolute"
+                                    ? command[1].GetDouble()
+                                    : position + command[1].GetDouble();
                                 seeks.Enqueue(new SeekCall(command[1].GetDouble(), command[2].GetString()!));
+                                break;
+                            case "sub-add":
+                                Subtitles.Enqueue(command[1].GetString()!);
+                                break;
+                            case "get_property" when command[1].GetString() == "time-pos":
+                                data = position;
                                 break;
                         }
                         if (json.RootElement.TryGetProperty("request_id", out var id))
                             await EmitAsync(rejected
-                                ? $"{{\"request_id\":{id.GetInt64()},\"error\":\"property not found\"}}"
-                                : $"{{\"request_id\":{id.GetInt64()},\"error\":\"success\",\"data\":0}}");
+                                ? $"{{\"request_id\":{id.GetInt64()},\"error\":\"error running command\"}}"
+                                : $"{{\"request_id\":{id.GetInt64()},\"error\":\"success\",\"data\":{data.ToString(CultureInfo.InvariantCulture)}}}");
                     }
                 }
                 catch (Exception error) when (error is IOException or OperationCanceledException or ObjectDisposedException) { }

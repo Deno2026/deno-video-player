@@ -7,6 +7,9 @@ using System.Text.Json;
 
 namespace DenoVideoPlayer.Services;
 
+/// <summary>mpv가 명령을 받고 거절했을 때. 응답이 없는 것(시간 초과·끊김)과 구별한다.</summary>
+public sealed class MpvCommandRejectedException(string reason) : IOException("mpv error: " + reason);
+
 /// <summary>
 /// mpv JSON IPC 클라이언트. Windows named pipe(`\\.\pipe\name`) 한쪽 끝.
 /// - 명령: 라인 단위 JSON, "\n" 종결
@@ -183,7 +186,7 @@ public sealed class MpvIpcClient : IDisposable
                         else
                         {
                             var err = root.TryGetProperty("error", out var e) ? e.GetString() : "unknown";
-                            pending.Completion.TrySetException(new IOException("mpv error: " + err));
+                            pending.Completion.TrySetException(new MpvCommandRejectedException(err ?? "unknown"));
                         }
                         continue;
                     }
@@ -396,12 +399,13 @@ public sealed class MpvIpcClient : IDisposable
     public Task FrameBackStep()            => SendAsync("frame-back-step");
 
     /// <summary>
-    /// mpv screenshot-to-file. mpv가 실패하면(권한/디스크/경로 문자 등) error 응답 옴.
-    /// CommandAsync로 보내 응답 확인 → 호출자가 toast 메시지 정확히 결정 가능.
+    /// mpv screenshot-to-file. mpv가 거절하면(권한/디스크/경로 문자 등) 사유를 담아 던지고,
+    /// 응답이 없으면(시간 초과·끊김) false.
     /// </summary>
     public async Task<bool> ScreenshotChecked(string path)
     {
         try { await CommandAsync("screenshot-to-file", path); return true; }
+        catch (MpvCommandRejectedException) { throw; }
         catch { return false; }
     }
     public Task Screenshot(string path)    => SendAsync("screenshot-to-file", path);

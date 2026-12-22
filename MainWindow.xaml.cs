@@ -27,7 +27,6 @@ public partial class MainWindow : Window
     private bool _closing;
     private bool _mpvStartupOrRecovery;
     private int _backendOperationInFlight;
-    private string? _pendingOpenPath;
     private int _mpvRestartCount;
     private DateTime _lastMpvRestartAt = DateTime.MinValue;
     private const int MaxMpvRestarts = 3;
@@ -285,6 +284,8 @@ public partial class MainWindow : Window
 
     private async void OnSourceInit(object? sender, EventArgs e)
     {
+        // 아래에서 양보하는 사이의 드롭도 엔진 준비 중의 요청이다.
+        _vm.IsEngineStarting = true;
         VideoHostSlot.UpdateLayout();
         StartPointerPolling();
         InstallMouseWheelHook();
@@ -304,12 +305,14 @@ public partial class MainWindow : Window
             Interlocked.CompareExchange(ref _backendOperationInFlight, 1, 0) != 0)
             return false;
 
+        _vm.IsEngineStarting = true;
         try
         {
             return await InitializePlaybackBackendCoreAsync(mediaToResume);
         }
         finally
         {
+            _vm.IsEngineStarting = false;
             Volatile.Write(ref _backendOperationInFlight, 0);
         }
     }
@@ -387,19 +390,7 @@ public partial class MainWindow : Window
         if (_closing) return false;
 
         // backend가 준비되는 동안 들어온 최신 파일 요청이 이전 media resume보다 우선한다.
-        var openedPendingPath = ConsumePendingOpenPath();
-        if (!openedPendingPath && mediaToResume is not null)
-        {
-            _vm.State = PlayerState.Loading;
-            _vm.PlayMedia(mediaToResume);
-        }
-        else if (!openedPendingPath &&
-                 _vm.State == PlayerState.Loading &&
-                 _vm.CurrentMedia is null)
-        {
-            _vm.StatusMessage = "";
-            _vm.State = PlayerState.NoFile;
-        }
+        _vm.CompleteEngineStart(mediaToResume);
 
         StageMpvUpgradeIfNeeded();
         return true;
@@ -516,6 +507,7 @@ public partial class MainWindow : Window
             return;
 
         _mpvStartupOrRecovery = true;
+        _vm.IsEngineStarting = true;
         try
         {
             _mpvProc.Dispose();
@@ -531,15 +523,7 @@ public partial class MainWindow : Window
             // 성공한 backend recovery가 이전 Failed/Backend state를 남기지 않게
             // 먼저 정상 state로 전환한 뒤, 최신 외부 요청 또는 이전 media를 다시 연다.
             _vm.State = PlayerState.Loading;
-            var openedPendingPath = ConsumePendingOpenPath();
-            if (!openedPendingPath && _vm.CurrentMedia is { } cm)
-            {
-                _vm.PlayMedia(cm);
-            }
-            else if (!openedPendingPath)
-            {
-                _vm.State = PlayerState.NoFile;
-            }
+            _vm.CompleteEngineStart(_vm.CurrentMedia);
         }
         catch (Exception ex)
         {
@@ -550,6 +534,7 @@ public partial class MainWindow : Window
         }
         finally
         {
+            _vm.IsEngineStarting = false;
             _mpvStartupOrRecovery = false;
             Volatile.Write(ref _backendOperationInFlight, 0);
         }
@@ -576,19 +561,8 @@ public partial class MainWindow : Window
         var path = FirstValidFilePath(args);
         if (path is null) return false;
 
-        _pendingOpenPath = path;
+        _vm.QueueOpen(path);
         Services.AppLog.Info($"PendingOpen[{source}] preserved '{path}'");
-        return true;
-    }
-
-    private bool ConsumePendingOpenPath()
-    {
-        var path = _pendingOpenPath;
-        if (path is null) return false;
-
-        _pendingOpenPath = null;
-        Services.AppLog.Info($"PendingOpen consumed '{path}'");
-        _vm.OpenPath(path);
         return true;
     }
 
@@ -1026,9 +1000,9 @@ public partial class MainWindow : Window
             var accepted = dlg.ShowDialog() == true;
             EndOwnedModalInteraction("update");
             if (accepted)
-                await _vm.ApplyPendingUpdateAsync().ConfigureAwait(true);
+                await _vm.ApplyPendingUpdateAsync(request).ConfigureAwait(true);
             else
-                _vm.DismissPendingUpdate();
+                _vm.DismissPendingUpdate(request);
         }
         catch (Exception ex)
         {
