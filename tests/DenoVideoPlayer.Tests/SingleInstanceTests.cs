@@ -1,6 +1,8 @@
 using System.Collections.Concurrent;
 using System.IO;
 using System.IO.Pipes;
+using System.Security.AccessControl;
+using System.Security.Principal;
 using System.Text;
 using DenoVideoPlayer.Services;
 
@@ -84,7 +86,131 @@ public sealed class SingleInstanceTests : IDisposable
         var claimed = second.Run(() => launched.TryClaim(new[] { @"C:\media\clip.mp4" }));
 
         Assert.False(claimed);
+        Assert.False(launched.FileNotDelivered);
         Assert.Equal(new[] { @"C:\media\clip.mp4" }, await received.Task.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken));
+    }
+
+    [Fact]
+    public async Task SecondLaunchResolvesRelativePathsAgainstItsOwnFolderAndLeavesTheRestAlone()
+    {
+        var first = NewOwnerThread();
+        var second = NewOwnerThread();
+        var owner = NewInstance(first);
+        var received = new TaskCompletionSource<string[]>(TaskCreationOptions.RunContinuationsAsynchronously);
+        Assert.True(first.Run(() => owner.TryClaim(Array.Empty<string>())));
+        owner.ArgsReceived += args => received.TrySetResult(args);
+
+        var launched = NewInstance(second);
+        Assert.False(second.Run(() => launched.TryClaim(
+            ["--option", @"media\clip.mp4", "https://example.invalid/clip.mp4", @"C:\media\clip.mp4"])));
+
+        Assert.Equal(
+            new[]
+            {
+                "--option",
+                Path.Combine(Environment.CurrentDirectory, "media", "clip.mp4"),
+                "https://example.invalid/clip.mp4",
+                @"C:\media\clip.mp4",
+            },
+            await received.Task.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken));
+    }
+
+    private static PipeSecurity PipeFor(SecurityIdentifier user)
+    {
+        var security = new PipeSecurity();
+        security.AddAccessRule(new PipeAccessRule(user, PipeAccessRights.FullControl, AccessControlType.Allow));
+        return security;
+    }
+
+    private NamedPipeServerStream NewPipe(PipeSecurity security) => NamedPipeServerStreamAcl.Create(
+        _pipeName, PipeDirection.In, 1, PipeTransmissionMode.Byte, PipeOptions.Asynchronous, 0, 0, security);
+
+    private static SecurityIdentifier CurrentUser()
+    {
+        using var identity = WindowsIdentity.GetCurrent();
+        return identity.User!;
+    }
+
+    [Fact]
+    public async Task TheRunningInstanceAdmitsItsOwnUserAndNobodyElse()
+    {
+        var first = NewOwnerThread();
+        var owner = NewInstance(first);
+        Assert.True(first.Run(() => owner.TryClaim(Array.Empty<string>())));
+
+        using var client = new NamedPipeClientStream(".", _pipeName, PipeDirection.Out);
+        await client.ConnectAsync(5000, TestContext.Current.CancellationToken);
+        var access = client.GetAccessControl();
+        var rules = access.GetAccessRules(true, true, typeof(SecurityIdentifier)).Cast<PipeAccessRule>().ToList();
+
+        // The user SID is what an elevated and a normal process share; the token owner is not.
+        Assert.Equal(CurrentUser(), access.GetOwner(typeof(SecurityIdentifier)));
+        Assert.NotEmpty(rules);
+        Assert.All(rules, rule => Assert.Equal(CurrentUser(), rule.IdentityReference));
+    }
+
+    [Fact]
+    public async Task SecondLaunchDeliversToAPipeLockedToTheUser()
+    {
+        var running = NewOwnerThread();
+        var launching = NewOwnerThread();
+        using var held = new Mutex(false, _mutexName);
+        Assert.True(running.Run(() => held.WaitOne(0)));
+        var security = PipeFor(CurrentUser());
+        security.SetOwner(CurrentUser());
+        using var server = NewPipe(security);
+        var line = Task.Run(async () =>
+        {
+            await server.WaitForConnectionAsync(TestContext.Current.CancellationToken);
+            using var reader = new StreamReader(server, new UTF8Encoding(false));
+            return await reader.ReadLineAsync(TestContext.Current.CancellationToken);
+        }, TestContext.Current.CancellationToken);
+
+        var launched = NewInstance(launching);
+        var claimed = launching.Run(() => launched.TryClaim(new[] { @"C:\media\clip.mp4" }));
+
+        Assert.False(claimed);
+        Assert.False(launched.FileNotDelivered);
+        Assert.Contains("clip.mp4", await line.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken));
+        running.Run(() => { held.ReleaseMutex(); return 0; });
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void LaunchRefusedByTheRunningInstanceReportsAFileItCouldNotDeliver(bool withFile)
+    {
+        var running = NewOwnerThread();
+        var launching = NewOwnerThread();
+        using var held = new Mutex(false, _mutexName);
+        Assert.True(running.Run(() => held.WaitOne(0)));
+        using var refusing = NewPipe(PipeFor(new SecurityIdentifier(WellKnownSidType.LocalSystemSid, null)));
+        var launched = new SingleInstance(_mutexName, _pipeName, handOffWindow: TimeSpan.Zero);
+        _cleanup.Add(new DisposeOn(launching, launched));
+        var file = Path.Combine(AppContext.BaseDirectory, "README.md");
+
+        var claimed = launching.Run(() => launched.TryClaim(withFile ? [file] : []));
+
+        Assert.False(claimed);
+        Assert.Equal(withFile, launched.FileNotDelivered);
+        running.Run(() => { held.ReleaseMutex(); return 0; });
+    }
+
+    [Fact]
+    public void LaunchThatMayNotOpenTheRunningInstancesLockReportsItsFileInsteadOfCrashing()
+    {
+        var launching = NewOwnerThread();
+        var security = new MutexSecurity();
+        security.AddAccessRule(new MutexAccessRule(
+            new SecurityIdentifier(WellKnownSidType.LocalSystemSid, null), MutexRights.FullControl, AccessControlType.Allow));
+        using var foreign = MutexAcl.Create(false, _mutexName, out _, security);
+        var launched = NewInstance(launching);
+        var file = Path.Combine(AppContext.BaseDirectory, "README.md");
+
+        var claimed = launching.Run(() => launched.TryClaim([file]));
+
+        Assert.False(claimed);
+        Assert.True(launched.FileNotDelivered);
     }
 
     [Fact]
@@ -182,9 +308,9 @@ public sealed class SingleInstanceTests : IDisposable
         oldHolder.Dispose();
 
         var launched = NewInstance(second);
-        Assert.False(second.Run(() => launched.TryClaim(new[] { "late.mp4" })));
+        Assert.False(second.Run(() => launched.TryClaim(new[] { @"C:\media\late.mp4" })));
 
         Assert.InRange(attemptsWhileBlocked, 1, 4);
-        Assert.Equal(new[] { "late.mp4" }, await received.Task.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken));
+        Assert.Equal(new[] { @"C:\media\late.mp4" }, await received.Task.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken));
     }
 }

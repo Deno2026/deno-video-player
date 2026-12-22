@@ -40,7 +40,7 @@ Se o Windows SmartScreen aparecer, confirme que o arquivo veio da página oficia
 
 - Windows 10 ou Windows 11, x64
 - Acesso à internet na primeira abertura para preparar o mecanismo de reprodução mpv
-- Acesso à internet na primeira exportação de clipe, áudio ou vídeo para preparar o FFmpeg
+- Acesso à internet na primeira exportação de clipe, áudio ou vídeo para baixar o FFmpeg, a menos que ele já esteja no `PATH`
 
 ## ❓ Guia integrado
 

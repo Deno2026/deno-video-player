@@ -2,6 +2,7 @@ using System.IO;
 using System.Net.Http;
 using System.Text.Json;
 using Velopack;
+using Velopack.Locators;
 using Velopack.Sources;
 
 namespace DenoVideoPlayer.Services;
@@ -37,16 +38,20 @@ public static class UpdaterService
         return (result.Available, result.NewVersion, result.Info);
     }
 
-    public static async Task<UpdateCheckResult> CheckAndPrepareAsync(
+    public static Task<UpdateCheckResult> CheckAndPrepareAsync(
         CancellationToken ct = default,
         bool autoDownload = true)
+        => CheckAndPrepareAsync(ct, autoDownload, Http, locator: null);
+
+    internal static async Task<UpdateCheckResult> CheckAndPrepareAsync(
+        CancellationToken ct, bool autoDownload, HttpClient portableHttp, IVelopackLocator? locator)
     {
         try
         {
-            var (url, mgr) = CreateManager();
+            var (url, mgr) = CreateManager(locator);
             if (!mgr.IsInstalled)
             {
-                return await CheckPortableGitHubAsync(url, ct).ConfigureAwait(false);
+                return await CheckPortableGitHubAsync(portableHttp, url, ct).ConfigureAwait(false);
             }
 
             var pending = mgr.UpdatePendingRestart;
@@ -97,7 +102,8 @@ public static class UpdaterService
                 return new UpdateCheckResult(true, ver, info, false, false);
             }
         }
-        catch (OperationCanceledException)
+        // HttpClient의 자체 timeout도 OperationCanceledException이다. 요청한 취소가 아니면 실패한 확인이다.
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {
             AppLog.Info("Updater: cancelled");
             return new UpdateCheckResult(false, null, null, false, false);
@@ -166,12 +172,12 @@ public static class UpdaterService
             ? new[] { currentFile }
             : null;
 
-    private static (string Url, UpdateManager Manager) CreateManager()
+    private static (string Url, UpdateManager Manager) CreateManager(IVelopackLocator? locator = null)
     {
         var url = Environment.GetEnvironmentVariable("DENO_PLAYER_UPDATE_URL")
                   ?? DefaultChannelUrl;
         var source = CreateUpdateSource(url);
-        return (url, new UpdateManager(source));
+        return (url, new UpdateManager(source, null, locator));
     }
 
     private static IUpdateSource CreateUpdateSource(string url)
@@ -218,6 +224,7 @@ public static class UpdaterService
     }
 
     private static async Task<UpdateCheckResult> CheckPortableGitHubAsync(
+        HttpClient http,
         string url,
         CancellationToken ct)
     {
@@ -229,7 +236,7 @@ public static class UpdaterService
 
         var apiUrl = $"https://api.github.com/repos/{owner}/{repository}/releases/latest";
         AppLog.Info($"Updater: portable check {apiUrl}");
-        using var response = await Http.GetAsync(apiUrl, ct).ConfigureAwait(false);
+        using var response = await http.GetAsync(apiUrl, ct).ConfigureAwait(false);
         response.EnsureSuccessStatusCode();
         await using var body = await response.Content.ReadAsStreamAsync(ct).ConfigureAwait(false);
         using var document = await JsonDocument.ParseAsync(body, cancellationToken: ct).ConfigureAwait(false);

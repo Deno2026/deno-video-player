@@ -40,7 +40,7 @@ Se o Windows SmartScreen apresentar um aviso, confirme que o ficheiro veio da p�
 
 - Windows 10 ou Windows 11, x64
 - Ligação à internet no primeiro arranque para preparar o motor de reprodução mpv
-- Ligação à internet na primeira exportação de clip, áudio ou vídeo para preparar o FFmpeg
+- Ligação à internet na primeira exportação de clip, áudio ou vídeo para transferir o FFmpeg, a não ser que já esteja no `PATH`
 
 ## ❓ Guia integrado
 

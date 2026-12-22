@@ -50,8 +50,8 @@ if ([string]::IsNullOrWhiteSpace($Dest)) {
 
 # Make Dest absolute.
 $destParent = Split-Path $Dest -Parent
-if (-not (Test-Path $destParent)) { New-Item -ItemType Directory -Path $destParent -Force | Out-Null }
-$Dest = (Resolve-Path $destParent).Path + "\" + (Split-Path $Dest -Leaf)
+if (-not (Test-Path -LiteralPath $destParent)) { New-Item -ItemType Directory -Path $destParent -Force | Out-Null }
+$Dest = (Resolve-Path -LiteralPath $destParent).ProviderPath + "\" + (Split-Path $Dest -Leaf)
 New-Item -ItemType Directory -Path $Dest -Force | Out-Null
 
 # Downloads and extraction stay inside Dest so a run that was killed leaves nothing
@@ -67,7 +67,7 @@ function Find-7Zip {
         "$env:ProgramFiles\7-Zip\7z.exe",
         "${env:ProgramFiles(x86)}\7-Zip\7z.exe",
         (Get-Command 7z -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Source)
-    ) | Where-Object { $_ -and (Test-Path $_) }
+    ) | Where-Object { $_ -and (Test-Path -LiteralPath $_) }
     return $candidates | Select-Object -First 1
 }
 
@@ -134,7 +134,7 @@ function Test-MpvExecutable([string]$Path) {
 }
 
 $existingMpv = Join-Path $Dest "mpv.exe"
-if ($SkipIfExists -and (Test-Path $existingMpv)) {
+if ($SkipIfExists -and (Test-Path -LiteralPath $existingMpv)) {
     if (Test-MpvExecutable $existingMpv) {
         Write-Host ">>> Valid mpv.exe already at $existingMpv - skipping download." -ForegroundColor Yellow
         exit 0
@@ -219,7 +219,7 @@ function Install-MpvArchive([string]$Name, [string]$Url, [string]$Sha256) {
         & $sz x -y "-o$extractDir" $tmp7z | Out-Null
         if ($LASTEXITCODE -ne 0) { throw "7-Zip extraction failed with exit code $LASTEXITCODE" }
 
-        $exe = Get-ChildItem -Path $extractDir -Recurse -Filter "mpv.exe" | Select-Object -First 1
+        $exe = Get-ChildItem -LiteralPath $extractDir -Recurse -Filter "mpv.exe" | Select-Object -First 1
         if (-not $exe) {
             throw "mpv.exe not found inside extracted archive. Existing runtime was left unchanged."
         }
@@ -230,7 +230,7 @@ function Install-MpvArchive([string]$Name, [string]$Url, [string]$Sha256) {
 
         # Sibling DLLs first, executable last. A valid final mpv.exe is the ready marker.
         $exeDir = Split-Path $exe.FullName -Parent
-        Get-ChildItem $exeDir -Filter "*.dll" -ErrorAction SilentlyContinue | ForEach-Object {
+        Get-ChildItem -LiteralPath $exeDir -Filter "*.dll" -ErrorAction SilentlyContinue | ForEach-Object {
             Install-FileAtomically $_.FullName (Join-Path $Dest $_.Name)
         }
         Install-FileAtomically $exe.FullName (Join-Path $Dest "mpv.exe")

@@ -102,12 +102,17 @@ function Test-FfmpegExecutable([string]$Path) {
 }
 
 $destParent = Split-Path $Dest -Parent
-if (-not (Test-Path $destParent)) { New-Item -ItemType Directory -Path $destParent -Force | Out-Null }
-$Dest = (Resolve-Path $destParent).Path + "\" + (Split-Path $Dest -Leaf)
+if (-not (Test-Path -LiteralPath $destParent)) { New-Item -ItemType Directory -Path $destParent -Force | Out-Null }
+$Dest = (Resolve-Path -LiteralPath $destParent).ProviderPath + "\" + (Split-Path $Dest -Leaf)
 New-Item -ItemType Directory -Path $Dest -Force | Out-Null
 
+# Downloads and extraction stay inside Dest so a run that was killed leaves nothing
+# in %TEMP%; the next run starts by clearing whatever an interrupted run left here.
+$work = Join-Path $Dest ".fetch-work"
+Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction SilentlyContinue
+
 $existing = Join-Path $Dest "ffmpeg.exe"
-if ($SkipIfExists -and (Test-Path $existing)) {
+if ($SkipIfExists -and (Test-Path -LiteralPath $existing)) {
     if (Test-FfmpegExecutable $existing) {
         Write-Host ">>> Valid ffmpeg.exe already at $existing - skipping download." -ForegroundColor Yellow
         exit 0
@@ -160,19 +165,26 @@ if (-not $asset) {
     exit 1
 }
 
-$tmpZip = Join-Path $env:TEMP (([Guid]::NewGuid().ToString("N")) + "-" + $asset.name)
-$extractDir = $null
 try {
+New-Item -ItemType Directory -Path $work -Force | Out-Null
+$tmpZip = Join-Path $work (([Guid]::NewGuid().ToString("N")) + "-" + $asset.name)
 Write-Host ">>> Downloading $($asset.name) (large download; size varies by build) ..." -ForegroundColor Cyan
-Invoke-WebRequest -Headers $headers -Uri $asset.browser_download_url -OutFile $tmpZip
+# Invoke-WebRequest -OutFile and Expand-Archive read [ ] in a folder name as wildcards; these .NET calls do not.
+$client = New-Object System.Net.WebClient
+try {
+    $client.Headers['User-Agent'] = $headers['User-Agent']
+    $client.DownloadFile([string]$asset.browser_download_url, $tmpZip)
+} finally {
+    $client.Dispose()
+}
 Assert-GitHubAssetDigest $asset $tmpZip
 
-$extractDir = Join-Path $env:TEMP ("ffmpeg-extract-" + [Guid]::NewGuid().ToString("N").Substring(0,8))
-New-Item -ItemType Directory -Path $extractDir -Force | Out-Null
+$extractDir = Join-Path $work ("extract-" + [Guid]::NewGuid().ToString("N").Substring(0,8))
 Write-Host ">>> Extracting ..." -ForegroundColor Cyan
-Expand-Archive -Path $tmpZip -DestinationPath $extractDir -Force
+Add-Type -AssemblyName System.IO.Compression.FileSystem
+[IO.Compression.ZipFile]::ExtractToDirectory($tmpZip, $extractDir)
 
-$exe = Get-ChildItem -Path $extractDir -Recurse -Filter "ffmpeg.exe" | Select-Object -First 1
+$exe = Get-ChildItem -LiteralPath $extractDir -Recurse -Filter "ffmpeg.exe" | Select-Object -First 1
 if (-not $exe) {
     throw "ffmpeg.exe not found inside extracted archive. Existing runtime was left unchanged."
 }
@@ -182,7 +194,7 @@ if (-not (Test-FfmpegExecutable $exe.FullName)) {
 }
 
 # ffprobe를 먼저 교체하고 ffmpeg.exe를 마지막 ready marker로 교체한다.
-$probe = Get-ChildItem -Path $extractDir -Recurse -Filter "ffprobe.exe" -ErrorAction SilentlyContinue | Select-Object -First 1
+$probe = Get-ChildItem -LiteralPath $extractDir -Recurse -Filter "ffprobe.exe" -ErrorAction SilentlyContinue | Select-Object -First 1
 if ($probe) {
     Install-FileAtomically $probe.FullName (Join-Path $Dest "ffprobe.exe")
 }
@@ -195,8 +207,5 @@ if (-not (Test-FfmpegExecutable (Join-Path $Dest "ffmpeg.exe"))) {
 }
 }
 finally {
-    Remove-Item -LiteralPath $tmpZip -Force -ErrorAction SilentlyContinue
-    if ($extractDir) {
-        Remove-Item -LiteralPath $extractDir -Recurse -Force -ErrorAction SilentlyContinue
-    }
+    Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction SilentlyContinue
 }

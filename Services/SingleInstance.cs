@@ -1,6 +1,8 @@
 using System.Diagnostics;
 using System.IO;
 using System.IO.Pipes;
+using System.Security.AccessControl;
+using System.Security.Principal;
 using System.Text;
 using System.Text.Json;
 using System.Threading;
@@ -77,26 +79,73 @@ internal sealed class SingleInstance : IDisposable
         catch { return 0; }
     }
 
+    /// <summary>이번 실행의 파일을 실행 중인 인스턴스에 넘기지 못했다. 호출자가 사용자에게 알린다.</summary>
+    public bool FileNotDelivered { get; private set; }
+
     /// <returns>
-    /// true면 우리가 첫 인스턴스(서버 시작 OK). false면 인자를 전달했으므로 종료해야 함.
+    /// true면 우리가 첫 인스턴스(서버 시작 OK). false면 종료해야 함. 인자를 전달하지 못했고 그 안에
+    /// 파일이 있었다면 <see cref="FileNotDelivered"/>가 true다.
     /// 기존 인스턴스가 종료 중이거나 응답하지 않으면 그 인스턴스가 소유권을 놓을 때까지 기다렸다가
     /// 직접 소유한다. 그래야 이번 실행의 파일을 잃지 않는다.
     /// </returns>
     public bool TryClaim(string[] args)
     {
-        _mutex = new Mutex(initiallyOwned: false, _mutexName);
+        var forwarded = args.Select(ResolvePathArgument).ToArray();
+        try
+        {
+            _mutex = new Mutex(initiallyOwned: false, _mutexName);
+        }
+        catch (UnauthorizedAccessException)
+        {
+            // 다른 계정이 이 Windows 세션에서 실행한 인스턴스의 mutex는 열 수 없다.
+            FileNotDelivered = !_sendArgs(forwarded) && forwarded.Any(File.Exists);
+            return false;
+        }
+
         var elapsed = Stopwatch.StartNew();
         while (!TryAcquire(TimeSpan.Zero))
         {
-            if (_sendArgs(args)) return false;
+            if (_sendArgs(forwarded)) return false;
             // 연결 시도(최대 1초) 중에 소유자가 놓았을 수 있으니 마감 확인 전에 한 번 더 잡아 본다.
             if (TryAcquire(ClaimRetryDelay)) break;
-            if (elapsed.Elapsed >= _handOffWindow) return false;
+            if (elapsed.Elapsed >= _handOffWindow)
+            {
+                FileNotDelivered = forwarded.Any(File.Exists);
+                return false;
+            }
         }
 
         _ownsMutex = true;
         StartServer();
         return true;
+    }
+
+    // 받는 쪽은 상대 경로를 자기 작업 폴더에서 찾으므로 보내기 전에 여기서 푼다. 옵션과 URL은 그대로 둔다.
+    private static string ResolvePathArgument(string argument)
+        => string.IsNullOrWhiteSpace(argument)
+           || argument.StartsWith('-')
+           || (Uri.TryCreate(argument, UriKind.Absolute, out var uri) && !uri.IsFile)
+            ? argument
+            : Path.GetFullPath(argument);
+
+    // 관리자 권한 실행과 일반 실행은 토큰의 기본 소유자(Administrators / 사용자)가 달라서
+    // PipeOptions.CurrentUserOnly로는 서로를 거부한다. 양쪽에 공통인 사용자 SID로 잠그고 확인한다.
+    private static SecurityIdentifier CurrentUser()
+    {
+        using var identity = WindowsIdentity.GetCurrent();
+        return identity.User!;
+    }
+
+    private NamedPipeServerStream CreateServer()
+    {
+        var user = CurrentUser();
+        var security = new PipeSecurity();
+        security.AddAccessRule(new PipeAccessRule(user, PipeAccessRights.FullControl, AccessControlType.Allow));
+        security.SetOwner(user);
+        return NamedPipeServerStreamAcl.Create(
+            _pipeName, PipeDirection.In, 1,
+            PipeTransmissionMode.Byte, PipeOptions.Asynchronous,
+            inBufferSize: 0, outBufferSize: 0, security);
     }
 
     private bool TryAcquire(TimeSpan timeout)
@@ -145,10 +194,7 @@ internal sealed class SingleInstance : IDisposable
             try
             {
                 Interlocked.Increment(ref _pipeCreateAttempts);
-                server = new NamedPipeServerStream(
-                    _pipeName, PipeDirection.In, 1,
-                    PipeTransmissionMode.Byte,
-                    PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly);
+                server = CreateServer();
                 await server.WaitForConnectionAsync(ct).ConfigureAwait(false);
 
                 using var reader = new StreamReader(server, new UTF8Encoding(false));
@@ -187,9 +233,11 @@ internal sealed class SingleInstance : IDisposable
     {
         try
         {
-            using var client = new NamedPipeClientStream(
-                ".", _pipeName, PipeDirection.Out, PipeOptions.CurrentUserOnly);
+            using var client = new NamedPipeClientStream(".", _pipeName, PipeDirection.Out, PipeOptions.None);
             client.Connect(DefaultConnectTimeoutMs);
+            // 다른 계정이 만든 pipe에는 아무것도 보내지 않는다.
+            if (!CurrentUser().Equals(client.GetAccessControl().GetOwner(typeof(SecurityIdentifier))))
+                return false;
             using var writer = new StreamWriter(client, new UTF8Encoding(false)) { AutoFlush = true, NewLine = "\n" };
             writer.WriteLine(JsonSerializer.Serialize(args));
             return true;

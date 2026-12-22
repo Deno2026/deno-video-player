@@ -84,7 +84,7 @@ New settings currently start with the Korean interface. If the first window is n
 
 The next launch will remember the selected language.
 
-The first clip, audio-only, or video-only export also needs internet access once, because the app prepares FFmpeg on demand. Normal playback does not upload your files.
+If FFmpeg is not already on your `PATH`, the first clip, audio-only, or video-only export also needs internet access once so the app can download it. Normal playback does not upload your files.
 
 ## Play Your First File
 
@@ -269,7 +269,7 @@ Do not run the executable from inside the ZIP viewer. Keep all extracted files t
 
 - Windows 10 or Windows 11, x64
 - Internet access on first launch to prepare mpv
-- Internet access on first clip/audio/video export to prepare FFmpeg
+- Internet access on the first clip/audio/video export to download FFmpeg, unless it is already on `PATH`
 - macOS and Linux are not currently supported
 
 ### Supported formats
@@ -360,7 +360,8 @@ Network access is used only for practical product operations:
 - checking the official GitHub feed for a newer version
 - downloading an update after you approve it
 - preparing mpv on first launch
-- preparing FFmpeg on the first export
+- downloading the Deno mpv build in the background when the installed mpv lacks the seek fade; it is used from the next start
+- downloading FFmpeg on the first export, unless it is already on `PATH`
 
 ## Developer Notes and License
 

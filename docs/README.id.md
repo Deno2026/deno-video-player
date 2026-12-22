@@ -40,7 +40,7 @@ Jika Windows SmartScreen muncul, pastikan file berasal dari halaman resmi GitHub
 
 - Windows 10 atau Windows 11, x64
 - Akses internet pada peluncuran pertama untuk menyiapkan playback engine mpv
-- Akses internet pada ekspor klip, audio, atau video pertama untuk menyiapkan FFmpeg
+- Akses internet pada ekspor klip, audio, atau video pertama untuk mengunduh FFmpeg, kecuali FFmpeg sudah ada di `PATH`
 
 ## ❓ Panduan bawaan
 

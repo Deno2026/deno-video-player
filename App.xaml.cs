@@ -21,7 +21,17 @@ public partial class App : Application
         _single = new SingleInstance();
         if (!_single.TryClaim(StartupArgs))
         {
-            AppLog.Info("another instance owns the mutex — handing off and exiting");
+            if (_single.FileNotDelivered)
+            {
+                AppLog.Warn("another instance owns the mutex but the file could not be handed off");
+                LocalizationService.Apply(new SettingsService().Load().Language);
+                MessageBox.Show(LocalizationService.T("SecondLaunchNotDelivered"), "Deno Video Player",
+                    MessageBoxButton.OK, MessageBoxImage.Warning);
+            }
+            else
+            {
+                AppLog.Info("another instance owns the mutex — exiting");
+            }
             Shutdown(0);
             return;
         }

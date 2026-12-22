@@ -1,5 +1,7 @@
 using System.IO;
+using System.Net.Http;
 using DenoVideoPlayer.Services;
+using Velopack.Locators;
 
 namespace DenoVideoPlayer.Tests;
 
@@ -166,6 +168,64 @@ public sealed class UpdateCheckStateTests : IDisposable
 
         Assert.Equal(0, checks);
         Assert.Equal(TimeSpan.FromMinutes(30), secondLaunchFirstDelay);
+    }
+
+    private sealed class UnansweringServer : HttpMessageHandler
+    {
+        public readonly TaskCompletionSource Requested = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
+        {
+            Requested.TrySetResult();
+            await Task.Delay(Timeout.Infinite, ct);
+            throw new InvalidOperationException("unreachable");
+        }
+    }
+
+    // The test process is not an installed app, so this takes the portable GitHub check.
+    private static Task<UpdateCheckResult> CheckPortable(HttpClient http, CancellationToken ct)
+        => UpdaterService.CheckAndPrepareAsync(
+            ct, autoDownload: false, http, VelopackLocator.CreateDefaultForPlatform(null, null));
+
+    [Fact]
+    public async Task PortableCheckThatTimesOutIsRetriedAfterAnHourLikeAnyFailure()
+    {
+        var server = new UnansweringServer();
+        using var http = new HttpClient(server) { Timeout = TimeSpan.FromMilliseconds(100) };
+        var delays = new List<TimeSpan>();
+        using var cts = new CancellationTokenSource();
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => UpdateCheckLoop.RunAsync(
+            NewLaunch(),
+            token => CheckPortable(http, token),
+            _ => { },
+            TimeSpan.Zero,
+            cts.Token,
+            (delay, token) =>
+            {
+                delays.Add(delay);
+                if (delays.Count == 2) { cts.Cancel(); token.ThrowIfCancellationRequested(); }
+                return Task.CompletedTask;
+            }));
+
+        Assert.True(server.Requested.Task.IsCompleted);
+        Assert.Equal(new[] { TimeSpan.Zero, TimeSpan.FromHours(1) }, delays);
+    }
+
+    [Fact]
+    public async Task PortableCheckCancelledByShutdownIsNotAFailure()
+    {
+        var server = new UnansweringServer();
+        using var http = new HttpClient(server);
+        using var cts = new CancellationTokenSource();
+
+        var check = CheckPortable(http, cts.Token);
+        await server.Requested.Task.WaitAsync(TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken);
+        cts.Cancel();
+        var result = await check.WaitAsync(TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken);
+
+        Assert.False(result.Failed);
+        Assert.False(result.Available);
     }
 
     [Fact]
