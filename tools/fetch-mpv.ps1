@@ -27,7 +27,7 @@ param(
     [string]$Dest  = "",
     [string]$Match = "mpv-x86_64-(?!.*v3-).*\.7z$",
     [string]$DenoBuildUrl = "https://github.com/Deno2026/deno-video-player/releases/download/v0.5.5/mpv-deno-x86_64-v0.42.0-298-g98a00b207.7z",
-    [string]$DenoBuildSha256 = "ba0d615a41ab63d74e38cf1ff635d16d373fc68d6cb952059d6653e130c5d07d",
+    [string]$DenoBuildSha256 = "c74a4974a5fd19a2de7e4e5c86028816b2a32ae50fde1d7e141e5483fbc615e8",
     [switch]$DenoBuildOnly,  # fail instead of falling back to the community build
     [switch]$SkipIfExists  # skip download if mpv.exe already exists in Dest
 )
@@ -50,6 +50,11 @@ $destParent = Split-Path $Dest -Parent
 if (-not (Test-Path $destParent)) { New-Item -ItemType Directory -Path $destParent -Force | Out-Null }
 $Dest = (Resolve-Path $destParent).Path + "\" + (Split-Path $Dest -Leaf)
 New-Item -ItemType Directory -Path $Dest -Force | Out-Null
+
+# Downloads and extraction stay inside Dest so a run that was killed leaves nothing
+# in %TEMP%; the next run starts by clearing whatever an interrupted run left here.
+$work = Join-Path $Dest ".fetch-work"
+Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction SilentlyContinue
 
 function Find-7Zip {
     # 우선순위: 1) tools/7zr.exe (번들된 standalone, 사용자 7-Zip 설치 불필요)
@@ -170,12 +175,29 @@ function Get-LatestReleaseAsset([string]$Owner, [string]$Repo, [string]$Match, $
     return $rel.assets | Where-Object { $_.name -match $Match } | Select-Object -First 1
 }
 
-function Install-MpvArchive([string]$Name, [string]$Url, [string]$Sha256, $Headers) {
-    $tmp7z = Join-Path $env:TEMP (([Guid]::NewGuid().ToString("N")) + "-" + $Name)
+# Invoke-WebRequest in Windows PowerShell 5.1 can wait forever on a stalled body,
+# which would use up the app's whole wait before the fallback could run.
+function Save-Url([string]$Url, [string]$Path, [int]$TimeoutSec) {
+    Add-Type -AssemblyName System.Net.Http
+    $client = New-Object System.Net.Http.HttpClient
+    try {
+        $client.Timeout = [TimeSpan]::FromSeconds($TimeoutSec)
+        $client.DefaultRequestHeaders.UserAgent.ParseAdd("DenoVideoPlayer-mpv-fetch")
+        $response = $client.GetAsync($Url).GetAwaiter().GetResult()
+        [void]$response.EnsureSuccessStatusCode()
+        [IO.File]::WriteAllBytes($Path, $response.Content.ReadAsByteArrayAsync().GetAwaiter().GetResult())
+    } finally {
+        $client.Dispose()
+    }
+}
+
+function Install-MpvArchive([string]$Name, [string]$Url, [string]$Sha256) {
+    New-Item -ItemType Directory -Path $work -Force | Out-Null
+    $tmp7z = Join-Path $work (([Guid]::NewGuid().ToString("N")) + "-" + $Name)
     $extractDir = $null
     try {
         Write-Host ">>> Downloading $Name ..." -ForegroundColor Cyan
-        Invoke-WebRequest -UseBasicParsing -Headers $Headers -Uri $Url -OutFile $tmp7z
+        Save-Url $Url $tmp7z 300
         Assert-Sha256 $Name $tmp7z $Sha256
 
         $sz = Find-7Zip
@@ -183,7 +205,7 @@ function Install-MpvArchive([string]$Name, [string]$Url, [string]$Sha256, $Heade
             throw "7-Zip not found (bundled tools\7zr.exe is missing). Existing runtime was left unchanged."
         }
 
-        $extractDir = Join-Path $env:TEMP ("mpv-extract-" + [Guid]::NewGuid().ToString("N").Substring(0,8))
+        $extractDir = Join-Path $work ("extract-" + [Guid]::NewGuid().ToString("N").Substring(0,8))
         New-Item -ItemType Directory -Path $extractDir -Force | Out-Null
         Write-Host ">>> Extracting with 7-Zip ..." -ForegroundColor Cyan
         & $sz x -y "-o$extractDir" $tmp7z | Out-Null
@@ -212,10 +234,7 @@ function Install-MpvArchive([string]$Name, [string]$Url, [string]$Sha256, $Heade
         }
     }
     finally {
-        Remove-Item -LiteralPath $tmp7z -Force -ErrorAction SilentlyContinue
-        if ($extractDir) {
-            Remove-Item -LiteralPath $extractDir -Recurse -Force -ErrorAction SilentlyContinue
-        }
+        Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction SilentlyContinue
     }
 }
 
@@ -225,7 +244,7 @@ $headers = @{ "User-Agent" = "DenoVideoPlayer-mpv-fetch" }
 try {
     Write-Host ">>> Resolving latest mpv build for Deno Video Player ..." -ForegroundColor Cyan
     $denoName = [Uri]::UnescapeDataString(([Uri]$DenoBuildUrl).Segments[-1])
-    Install-MpvArchive $denoName $DenoBuildUrl $DenoBuildSha256 $headers
+    Install-MpvArchive $denoName $DenoBuildUrl $DenoBuildSha256
 } catch {
     if ($DenoBuildOnly) { throw }
     Write-Warning "The Deno mpv build could not be installed ($($_.Exception.Message)); using the community build."
@@ -236,5 +255,5 @@ try {
         Write-Error "No matching asset (pattern: $Match). Grab mpv manually from https://mpv.io/installation/ and place mpv.exe under $Dest"
         exit 1
     }
-    Install-MpvArchive $asset.name $asset.browser_download_url (Get-GitHubAssetSha256 $asset) $headers
+    Install-MpvArchive $asset.name $asset.browser_download_url (Get-GitHubAssetSha256 $asset)
 }

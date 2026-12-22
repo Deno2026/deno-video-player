@@ -10,12 +10,13 @@ Dates are KST (UTC+9).
   or switch files, without delaying the seek. After updating, the new playback
   engine downloads in the background and is used from the next start; until
   then, or if the download fails, playback continues with the previous engine.
-- A seek-bar click or drag sends a single seek, and MP3 seeks start cleanly at
-  the new position instead of with a short burst of the wrong audio.
+- A seek-bar click sends a single seek, dragging on audio seeks once on
+  release, and MP3 seeks start cleanly at the new position instead of with a
+  short burst of the wrong audio.
 - Mouse wheels and touchpads seek or change speed by whole notches instead of
   firing a burst of steps on small scrolls.
 - When a track ends with nothing to play next, the player shows the ended
-  state; Play, the seek bar and the arrow keys start it again.
+  state; Play, the seek bar and the Left arrow key start it again.
 - Trim preview loops no longer restart with an extra seek, and the time shown
   while paused matches the seek bar after fast seeking.
 - The selected file starts playing before the rest of a large folder is listed.
@@ -31,8 +32,9 @@ Dates are KST (UTC+9).
 - Fixed duplicate Deno Video Player entries in Windows Open with, and
   `START_HERE.bat` no longer removes other apps from Default apps.
 - Uninstalling removes the player's file associations.
-- Update checks keep their schedule across launches and wait longer after a
-  failure; Later hides that version for 24 hours.
+- Update checks run at most every six hours across launches instead of on
+  every launch, failed checks retry after a growing delay, and Cancel on the
+  update prompt hides that version for 24 hours.
 - Installing an update closes the player normally, keeps your settings, and
   reopens the file you were playing.
 
@@ -40,7 +42,8 @@ Dates are KST (UTC+9).
 - A file opened while the player is closing opens in the next window instead
   of being dropped.
 - A settings file that is briefly unreadable is no longer replaced with
-  defaults, and log lines are no longer lost or written out of order.
+  defaults, and log lines are no longer lost when two player processes write
+  at once or written out of order.
 - Trim export no longer runs an `ffmpeg.exe` that happens to be in the media
   folder.
 - Playback engine and FFmpeg downloads no longer fail when the GitHub API rate

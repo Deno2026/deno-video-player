@@ -99,6 +99,33 @@ public sealed class RuntimeDependencyServiceTests : IDisposable
     }
 
     [Fact]
+    public void StagedRuntimeWhoseVersionCheckTimesOutIsKeptForTheNextStart()
+    {
+        var (staging, runtime) = StagedAndRuntimeDirs();
+        File.Copy(Path.Combine(Environment.SystemDirectory, "cmd.exe"), Path.Combine(staging, "mpv.exe"));
+        File.Copy(Path.Combine(Environment.SystemDirectory, "whoami.exe"), Path.Combine(runtime, "mpv.exe"));
+        var installedBytes = File.ReadAllBytes(Path.Combine(runtime, "mpv.exe"));
+
+        Assert.False(RuntimeDependencyService.ApplyStagedRuntime(
+            staging, runtime, "mpv.exe", "/d /c ping -n 5 127.0.0.1", versionTimeoutMs: 300));
+
+        Assert.True(File.Exists(Path.Combine(staging, "mpv.exe")));
+        Assert.Equal(installedBytes, File.ReadAllBytes(Path.Combine(runtime, "mpv.exe")));
+    }
+
+    [Fact]
+    public void LeftoversOfAnInterruptedCopyAreNotMovedIntoTheRuntime()
+    {
+        var (staging, runtime) = StagedAndRuntimeDirs();
+        File.Copy(Path.Combine(Environment.SystemDirectory, "cmd.exe"), Path.Combine(staging, "mpv.exe"));
+        File.WriteAllText(Path.Combine(staging, ".mpv.exe.0123.tmp"), "partial");
+
+        Assert.True(RuntimeDependencyService.ApplyStagedRuntime(staging, runtime, "mpv.exe", PassingVersionCheck));
+
+        Assert.False(File.Exists(Path.Combine(runtime, ".mpv.exe.0123.tmp")));
+    }
+
+    [Fact]
     public void NothingStagedLeavesTheRuntimeAlone()
     {
         var (staging, runtime) = StagedAndRuntimeDirs();

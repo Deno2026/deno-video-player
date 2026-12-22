@@ -15,13 +15,18 @@ public static class RuntimeExecutableValidator
     private enum Probe { Usable, Unusable, TimedOut }
 
     // 내려받은 직후나 부팅 직후 큰 실행 파일의 첫 실행은 바이러스 검사로 수 초 걸릴 수 있다.
-    private const int DefaultTimeoutMs = 15000;
+    internal const int DefaultTimeoutMs = 15000;
 
     private static readonly ConcurrentDictionary<string, CacheEntry> Cache =
         new(StringComparer.OrdinalIgnoreCase);
 
     public static bool IsUsable(string path, string versionArgument, int timeoutMs = DefaultTimeoutMs)
+        => IsUsable(path, versionArgument, out _, timeoutMs);
+
+    /// <param name="timedOut">false를 돌려줄 때, 망가진 파일이 아니라 version 실행이 시간 안에 끝나지 않았는지.</param>
+    public static bool IsUsable(string path, string versionArgument, out bool timedOut, int timeoutMs = DefaultTimeoutMs)
     {
+        timedOut = false;
         if (!HasPlausiblePortableExecutableHeader(path, out var info)) return false;
 
         var fullPath = Path.GetFullPath(path);
@@ -30,6 +35,7 @@ public static class RuntimeExecutableValidator
             return cached.Usable;
 
         var probe = TryRunVersion(fullPath, versionArgument, timeoutMs);
+        timedOut = probe == Probe.TimedOut;
         // 시간 초과는 파일 상태를 말해 주지 않는다. 기억하면 이번 실행 내내 runtime이 막힌다.
         if (probe != Probe.TimedOut)
             Cache[fullPath] = new CacheEntry(info.Length, info.LastWriteTimeUtc, probe == Probe.Usable);

@@ -31,7 +31,8 @@ public static class RuntimeDependencyService
             RuntimePaths.MpvDirectory,
             RuntimePaths.MpvExe,
             "--version",
-            TimeSpan.FromMinutes(8),
+            // DENO 빌드 다운로드(최대 5분)가 실패해도 일반 빌드로 대신 받을 시간이 남게 한다.
+            TimeSpan.FromMinutes(15),
             ct,
             outputLine).ConfigureAwait(false);
     }
@@ -47,7 +48,7 @@ public static class RuntimeDependencyService
             RuntimePaths.MpvStagingDirectory,
             Path.Combine(RuntimePaths.MpvStagingDirectory, "mpv.exe"),
             "--version",
-            TimeSpan.FromMinutes(8),
+            TimeSpan.FromMinutes(15),
             ct,
             extraArguments: ["-DenoBuildOnly"]);
 
@@ -56,13 +57,20 @@ public static class RuntimeDependencyService
         => ApplyStagedRuntime(RuntimePaths.MpvStagingDirectory, RuntimePaths.MpvDirectory, "mpv.exe", "--version");
 
     internal static bool ApplyStagedRuntime(
-        string stagingDir, string destinationDir, string exeName, string versionArgument)
+        string stagingDir, string destinationDir, string exeName, string versionArgument,
+        int versionTimeoutMs = RuntimeExecutableValidator.DefaultTimeoutMs)
     {
         var stagedExe = Path.Combine(stagingDir, exeName);
         if (!File.Exists(stagedExe)) return false;
 
-        if (!RuntimeExecutableValidator.IsUsable(stagedExe, versionArgument))
+        if (!RuntimeExecutableValidator.IsUsable(stagedExe, versionArgument, out var timedOut, versionTimeoutMs))
         {
+            // 첫 실행이 바이러스 검사로 늦어진 것뿐일 수 있다. 확인이 끝나지 않았으면 지우지 않고 다음 시작 때 다시 본다.
+            if (timedOut)
+            {
+                AppLog.Warn($"Staged runtime version check timed out, kept for the next start: {stagedExe}");
+                return false;
+            }
             AppLog.Warn($"Staged runtime is not usable and was discarded: {stagedExe}");
             TryDeleteDirectory(stagingDir);
             return false;
@@ -276,7 +284,9 @@ public static class RuntimeDependencyService
     {
         Directory.CreateDirectory(destinationDir);
         var files = Directory.EnumerateFiles(sourceDir, "*", SearchOption.TopDirectoryOnly).ToList();
+        // "."으로 시작하는 파일은 중간에 끊긴 복사의 임시 파일이다(fetch 스크립트와 AtomicCopy가 쓰는 이름).
         foreach (var file in files.Where(file =>
+                     !Path.GetFileName(file).StartsWith('.') &&
                      !string.Equals(Path.GetFileName(file), exeName, StringComparison.OrdinalIgnoreCase)))
         {
             AtomicCopy(file, Path.Combine(destinationDir, Path.GetFileName(file)));
